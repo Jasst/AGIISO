@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no">
+    <title>AI Assistant</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <!-- Подключение библиотек для Markdown и подсветки кода -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/2.4.1/purify.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+</head>
+<body>
+    <div class="app-container">
+        <!-- Шапка с управлением -->
+        <header class="chat-header">
+            <h1>🧠 AI Assistant</h1>
+            <div class="header-controls">
+                <!-- Основные кнопки (всегда видны) -->
+                <button id="researchBtn" class="ai-tool-btn" title="Исследовать (гипотезы + факты)">🔬</button>
+                <button id="imageGenBtn" class="ai-tool-btn" title="Сгенерировать изображение">🎨</button>
+                <!-- Кнопка переключения расширенных настроек (мобильные) -->
+                <button id="settingsToggle" class="ai-tool-btn" title="Настройки поиска">⚙️</button>
+            </div>
+            <!-- Блок расширенных настроек (всегда виден на десктопе, скрыт на мобильных) -->
+            <div id="extendedSettings" class="extended-settings">
+                <label class="control-toggle">
+                    <input type="checkbox" id="webSearchCheck">
+                    <span>Веб-поиск</span>
+                </label>
+                <label class="control-toggle">
+                    <input type="checkbox" id="reasoningCheck">
+                    <span>Рассуждения</span>
+                </label>
+                <div class="url-input-wrapper">
+                    <input type="text" id="urlInput" placeholder="Ссылка для загрузки">
+                </div>
+            </div>
+        </header>
+
+        <!-- Основная область чата -->
+        <div class="chat-panel" id="chatPanel">
+            <div class="messages" id="messagesContainer">
+                <!-- Сообщения будут добавляться сюда -->
+            </div>
+
+            <!-- Поле ввода (овальное, привязано к низу) -->
+            <div class="input-area">
+                <div class="input-wrapper">
+                    <div class="input-actions-left">
+                        <button id="attachImageBtn" class="btn-icon-oval" title="Прикрепить изображение">🖼️</button>
+                        <button id="recordAudioBtn" class="btn-icon-oval" title="Записать голосовое">🎤</button>
+                        <input type="file" id="imageInput" accept="image/*" style="display:none">
+                    </div>
+                    <textarea id="messageInput" rows="1" placeholder="Введите ваш вопрос…"></textarea>
+                    <div class="input-actions-right">
+                        <button id="sendBtn" class="btn-primary-oval">➤</button>
+                    </div>
+                </div>
+                <!-- Превью файла (показывается при вложении) -->
+                <div id="filePreview" style="display:none;"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Подключаем основной скрипт -->
+    <script src="/static/script.js" defer></script>
+</body>
+</html>

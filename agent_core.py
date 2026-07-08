@@ -573,7 +573,7 @@ class AutonomousAgent:
 
         self._register_builtin_tools()
         logger.info(f"🤖 AutonomousAgent ready for {self._user_id[:8]}")
-        from routes.emergence_extensions import ExternalToolbox
+        from emergence_extensions import ExternalToolbox
         self.external_tools = ExternalToolbox(self._a)
         self.external_tools.register_tools(self)
 

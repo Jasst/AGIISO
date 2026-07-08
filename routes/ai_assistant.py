@@ -41,11 +41,8 @@ from config import (
     EASYDIFFUSION_DEFAULT_HEIGHT,
 )
 
-try:
-    from dependencies import require_auth
-except ImportError:
-    async def require_auth():
-        return "anonymous"
+async def require_auth():
+    return "anonymous"
 
 logger = logging.getLogger(__name__)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -2232,7 +2229,7 @@ class ImageGenRequest(BaseModel):
     seed: Optional[int] = None
 
 @router.post("/chat")
-async def chat_with_ai(body: AIRequest, address: str = Depends(require_auth)):
+async def chat_with_ai(body: AIRequest, address: str = "anonymous"):
     assistant = await get_assistant(address)
     if body.stream:
         return StreamingResponse(
