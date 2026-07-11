@@ -1,10 +1,11 @@
 /**
  * script.js — улучшенный AI-чат
- * - Добавлены toast-уведомления вместо alert
- * - Кнопка остановки генерации
- * - Поддержка drag-and-drop для файлов
- * - Улучшенная обработка ошибок и очистка ресурсов
- * - Разделение логики на модули (объект App)
+ * - Flex-вёрстка, устойчивая к клавиатуре
+ * - Копирование кода с fallback
+ * - Сохранение истории с ограничением (последние 100)
+ * - Сохранение настроек (веб-поиск, рассуждения, URL)
+ * - Автосохранение перед закрытием вкладки
+ * - Toast-уведомления, остановка генерации, drag-and-drop
  */
 
 (function() {
@@ -18,6 +19,8 @@
         COMPRESS_IMAGE_QUALITY: 0.8,
         TYPING_DELAY: 200,
         HISTORY_KEY: 'ai_chat_history',
+        SETTINGS_KEY: 'ai_chat_settings',
+        MAX_HISTORY_ITEMS: 100,             // ограничение на количество сообщений
         API_CHAT: '/ai/chat',
         API_RESEARCH: '/ai/research',
         API_ENHANCE: '/ai/enhance_prompt',
@@ -71,16 +74,13 @@
             <button class="toast-close" aria-label="Закрыть">&times;</button>
         `;
         DOM.toastContainer.appendChild(toast);
-        // Автоматическое закрытие
         const timer = setTimeout(() => {
             if (toast.parentNode) toast.remove();
         }, duration);
-        // Закрытие по кнопке
         toast.querySelector('.toast-close').addEventListener('click', () => {
             clearTimeout(timer);
             toast.remove();
         });
-        // Закрытие по клику вне (опционально)
         toast.addEventListener('click', (e) => {
             if (e.target === toast) {
                 clearTimeout(timer);
@@ -89,13 +89,45 @@
         });
     }
 
+    // ===== Работа с настройками =====
+    function saveSettings() {
+        try {
+            const settings = {
+                webSearch: DOM.webSearch?.checked || false,
+                reasoning: DOM.reasoning?.checked || false,
+                url: DOM.urlInput?.value.trim() || '',
+            };
+            localStorage.setItem(CONFIG.SETTINGS_KEY, JSON.stringify(settings));
+        } catch (e) {
+            console.warn('Не удалось сохранить настройки', e);
+        }
+    }
+
+    function loadSettings() {
+        try {
+            const raw = localStorage.getItem(CONFIG.SETTINGS_KEY);
+            if (raw) {
+                const settings = JSON.parse(raw);
+                if (DOM.webSearch) DOM.webSearch.checked = !!settings.webSearch;
+                if (DOM.reasoning) DOM.reasoning.checked = !!settings.reasoning;
+                if (DOM.urlInput) DOM.urlInput.value = settings.url || '';
+            }
+        } catch (e) {
+            console.warn('Не удалось загрузить настройки', e);
+        }
+    }
+
     // ===== Работа с историей =====
     function loadHistory() {
         try {
             const data = JSON.parse(localStorage.getItem(CONFIG.HISTORY_KEY) || '[]');
             if (data.length) {
-                data.forEach(msg => {
-                    addMessage(msg.text || '', msg.role === 'user', msg.imagePreview || null, false);
+                // Ограничиваем количество загружаемых (на случай, если там больше лимита)
+                const limited = data.slice(-CONFIG.MAX_HISTORY_ITEMS);
+                limited.forEach(msg => {
+                    if (msg.role && msg.text !== undefined) {
+                        addMessage(msg.text || '', msg.role === 'user', msg.imagePreview || null, false);
+                    }
                 });
                 scrollToBottom();
             } else {
@@ -103,6 +135,7 @@
             }
         } catch (e) {
             console.warn('Не удалось загрузить историю', e);
+            addMessage('👋 Привет! Я AI-ассистент. Задавайте вопросы, прикрепляйте изображения, используйте веб-поиск и режим рассуждений.', false);
         }
     }
 
@@ -111,16 +144,33 @@
         const history = [];
         messages.forEach(msg => {
             const isUser = msg.classList.contains('user');
-            const content = msg.querySelector('.content p')?.textContent || '';
-            const img = msg.querySelector('.content img');
+            const contentDiv = msg.querySelector('.content');
+            if (!contentDiv) return;
+            let text = '';
+            const p = contentDiv.querySelector('p');
+            if (p) text = p.textContent.trim();
+            const md = contentDiv.querySelector('.markdown-body');
+            if (md) text = md.textContent.trim();
+            const img = contentDiv.querySelector('img');
             const imagePreview = img ? img.src : null;
-            if (content || imagePreview) {
-                history.push({ role: isUser ? 'user' : 'assistant', text: content, imagePreview });
+            if (text || imagePreview) {
+                history.push({ role: isUser ? 'user' : 'assistant', text, imagePreview });
             }
         });
+        // Ограничиваем количество хранимых записей (последние MAX_HISTORY_ITEMS)
+        const limitedHistory = history.slice(-CONFIG.MAX_HISTORY_ITEMS);
         try {
-            localStorage.setItem(CONFIG.HISTORY_KEY, JSON.stringify(history));
-        } catch (e) { /* ignore */ }
+            localStorage.setItem(CONFIG.HISTORY_KEY, JSON.stringify(limitedHistory));
+        } catch (e) {
+            console.warn('Не удалось сохранить историю', e);
+            // Если переполнение, попробуем урезать ещё сильнее
+            try {
+                const smaller = history.slice(-Math.floor(CONFIG.MAX_HISTORY_ITEMS / 2));
+                localStorage.setItem(CONFIG.HISTORY_KEY, JSON.stringify(smaller));
+            } catch (e2) {
+                console.warn('Не удалось сохранить даже урезанную историю', e2);
+            }
+        }
     }
 
     // ===== Добавление сообщения =====
@@ -147,12 +197,10 @@
             contentDiv.appendChild(img);
         }
 
-        // Основной текст
         const p = document.createElement('p');
         p.textContent = text || (isUser ? '📎 Вложение' : '');
         contentDiv.appendChild(p);
 
-        // Если ассистент и есть текст — рендерим Markdown
         if (!isUser && text) {
             const html = renderMarkdown(text);
             const wrapper = document.createElement('div');
@@ -183,7 +231,6 @@
         if (!text) return '';
         try {
             let html = marked.parse(text);
-            // Блок рассуждений
             const reasoningRegex = /💭\s*РАССУЖДЕНИЕ:\s*([\s\S]*?)\s*---/gi;
             if (reasoningRegex.test(html)) {
                 reasoningRegex.lastIndex = 0;
@@ -197,9 +244,42 @@
         }
     }
 
+    // ===== Универсальная функция копирования с fallback =====
+    function copyToClipboard(text) {
+        return new Promise((resolve, reject) => {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text)
+                    .then(resolve)
+                    .catch(reject);
+            } else {
+                // Fallback через textarea
+                const textarea = document.createElement('textarea');
+                textarea.value = text;
+                textarea.style.position = 'fixed';
+                textarea.style.opacity = '0';
+                textarea.style.pointerEvents = 'none';
+                document.body.appendChild(textarea);
+                textarea.select();
+                try {
+                    const success = document.execCommand('copy');
+                    document.body.removeChild(textarea);
+                    if (success) resolve();
+                    else reject(new Error('execCommand failed'));
+                } catch (e) {
+                    document.body.removeChild(textarea);
+                    reject(e);
+                }
+            }
+        });
+    }
+
     function enhanceCodeBlocks(container) {
         container.querySelectorAll('pre code').forEach(block => {
-            try { hljs.highlightElement(block); } catch (e) {}
+            try {
+                hljs.highlightElement(block);
+            } catch (e) {
+                console.warn('Ошибка подсветки кода', e);
+            }
         });
         container.querySelectorAll('pre').forEach(pre => {
             if (pre.querySelector('.copy-code-btn')) return;
@@ -210,17 +290,18 @@
                 e.stopPropagation();
                 const code = pre.querySelector('code');
                 if (code) {
-                    navigator.clipboard.writeText(code.textContent).then(() => {
-                        btn.textContent = '✅ Скопировано';
-                        setTimeout(() => btn.textContent = '📋 Копировать', 2000);
-                    }).catch(() => {
-                        showToast('Не удалось скопировать', 'error');
-                    });
+                    copyToClipboard(code.textContent)
+                        .then(() => {
+                            btn.textContent = '✅ Скопировано';
+                            setTimeout(() => btn.textContent = '📋 Копировать', 2000);
+                        })
+                        .catch(() => {
+                            showToast('Не удалось скопировать', 'error');
+                        });
                 }
             };
             pre.appendChild(btn);
         });
-        // Клик по изображениям
         container.querySelectorAll('img').forEach(img => {
             if (img.closest('.message')) {
                 img.style.cursor = 'pointer';
@@ -290,7 +371,7 @@
                 } catch (err) {
                     console.warn('Сжатие не удалось, используется оригинал', err);
                 }
-                objectUrl = previewData; // dataURL
+                objectUrl = previewData;
             } else {
                 objectUrl = URL.createObjectURL(file);
             }
@@ -364,14 +445,12 @@
         }
         if (state.isProcessing) return;
 
-        // Сообщение пользователя
         let userImagePreview = null;
         if (state.pendingFile && state.pendingFile.type.startsWith('image/')) {
             userImagePreview = state.pendingFile.dataUrl || state.pendingFile.objectUrl;
         }
         addMessage(text || '📎 Вложение', true, userImagePreview, true);
 
-        // Очистка поля и превью
         DOM.input.value = '';
         DOM.input.style.height = 'auto';
         const fileToSend = state.pendingFile;
@@ -392,7 +471,6 @@
             imageMime = fileToSend.type;
         }
 
-        // AbortController для отмены
         const abortController = new AbortController();
         state.abortController = abortController;
 
@@ -494,7 +572,6 @@
         } catch (error) {
             if (error.name === 'AbortError') {
                 showToast('Генерация остановлена', 'info');
-                // Добавляем сообщение об остановке
                 if (state.currentReader) {
                     try { await state.currentReader.cancel(); } catch (e) {}
                 }
@@ -562,6 +639,7 @@
                 addMessage(text, false, null, true);
             } else {
                 addMessage(`❌ Ошибка исследования: ${data.error || 'Неизвестная ошибка'}`, false, null, true);
+                showToast(data.error || 'Ошибка исследования', 'error');
             }
         } catch (err) {
             removeTyping();
@@ -588,7 +666,6 @@
         showTyping('🎨 Генерирую изображение...');
 
         try {
-            // Улучшаем промпт
             let enhancedPrompt = prompt;
             try {
                 const enhanceRes = await fetch(CONFIG.API_ENHANCE, {
@@ -600,7 +677,9 @@
                     const enhanceData = await enhanceRes.json();
                     if (enhanceData.enhanced) enhancedPrompt = enhanceData.enhanced;
                 }
-            } catch (e) {}
+            } catch (e) {
+                console.warn('Не удалось улучшить промпт', e);
+            }
 
             const genRes = await fetch(CONFIG.API_IMAGE, {
                 method: 'POST',
@@ -672,6 +751,9 @@
 
     // ===== Инициализация событий =====
     function init() {
+        // Загрузка настроек
+        loadSettings();
+
         // Ввод текста
         DOM.input.addEventListener('input', () => {
             DOM.input.style.height = 'auto';
@@ -722,6 +804,18 @@
             });
         }
 
+        // Сохранение настроек при изменении
+        if (DOM.webSearch) {
+            DOM.webSearch.addEventListener('change', saveSettings);
+        }
+        if (DOM.reasoning) {
+            DOM.reasoning.addEventListener('change', saveSettings);
+        }
+        if (DOM.urlInput) {
+            DOM.urlInput.addEventListener('input', saveSettings);
+            DOM.urlInput.addEventListener('blur', saveSettings);
+        }
+
         // Drag-and-drop
         setupDragAndDrop();
 
@@ -730,6 +824,12 @@
 
         // Периодическое сохранение
         setInterval(saveHistory, 30000);
+
+        // Сохранение перед закрытием вкладки
+        window.addEventListener('beforeunload', () => {
+            saveHistory();
+            saveSettings();
+        });
 
         // Адаптация для мобильных – скрываем клавиатуру при отправке
         DOM.sendBtn.addEventListener('touchstart', () => {
@@ -745,6 +845,7 @@
         // Прокрутка к полю ввода при фокусе
         DOM.input.addEventListener('focus', () => {
             setTimeout(() => {
+                DOM.messages.scrollTop = DOM.messages.scrollHeight;
                 DOM.input.scrollIntoView({ behavior: 'smooth', block: 'center' });
             }, 300);
         });

@@ -3,6 +3,10 @@ emergence_extensions.py — Модуль для добавления эмерд�
 Версия 1.0
 Интегрируется с ai_assistant.py и agent_core.py
 """
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import asyncio
 import json
 import logging
@@ -18,7 +22,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-# ДОБАВЛЕНО: импорт ReflectionLog из agent_core (чтобы избежать NameError)
+# Теперь agent_core виден
 from agent_core import ReflectionLog
 
 logger = logging.getLogger(__name__)
