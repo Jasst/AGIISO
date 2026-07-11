@@ -1,61 +1,113 @@
-// script.js — AI-чат с поддержкой вложений, аудио, Markdown, исследованием, генерацией изображений
+/**
+ * script.js — улучшенный AI-чат
+ * - Добавлены toast-уведомления вместо alert
+ * - Кнопка остановки генерации
+ * - Поддержка drag-and-drop для файлов
+ * - Улучшенная обработка ошибок и очистка ресурсов
+ * - Разделение логики на модули (объект App)
+ */
 
-document.addEventListener('DOMContentLoaded', () => {
-    // DOM элементы
-    const messagesContainer = document.getElementById('messagesContainer');
-    const messageInput = document.getElementById('messageInput');
-    const sendBtn = document.getElementById('sendBtn');
-    const webSearchCheck = document.getElementById('webSearchCheck');
-    const reasoningCheck = document.getElementById('reasoningCheck');
-    const urlInput = document.getElementById('urlInput');
-    const attachImageBtn = document.getElementById('attachImageBtn');
-    const imageInput = document.getElementById('imageInput');
-    const recordAudioBtn = document.getElementById('recordAudioBtn');
-    const filePreview = document.getElementById('filePreview');
-    const researchBtn = document.getElementById('researchBtn');
-    const imageGenBtn = document.getElementById('imageGenBtn');
-    const settingsToggle = document.getElementById('settingsToggle');
-    const extendedSettings = document.getElementById('extendedSettings');
+(function() {
+    'use strict';
 
-    // Проверка наличия всех критических элементов
-    if (!messagesContainer || !messageInput || !sendBtn) {
+    // ===== Конфигурация =====
+    const CONFIG = {
+        MAX_IMAGE_SIZE: 10 * 1024 * 1024,   // 10 МБ
+        MAX_AUDIO_SIZE: 2 * 1024 * 1024,    // 2 МБ
+        COMPRESS_IMAGE_MAX_WIDTH: 800,
+        COMPRESS_IMAGE_QUALITY: 0.8,
+        TYPING_DELAY: 200,
+        HISTORY_KEY: 'ai_chat_history',
+        API_CHAT: '/ai/chat',
+        API_RESEARCH: '/ai/research',
+        API_ENHANCE: '/ai/enhance_prompt',
+        API_IMAGE: '/ai/generate_image',
+    };
+
+    // ===== DOM-элементы =====
+    const DOM = {
+        messages: document.getElementById('messagesContainer'),
+        input: document.getElementById('messageInput'),
+        sendBtn: document.getElementById('sendBtn'),
+        webSearch: document.getElementById('webSearchCheck'),
+        reasoning: document.getElementById('reasoningCheck'),
+        urlInput: document.getElementById('urlInput'),
+        attachBtn: document.getElementById('attachImageBtn'),
+        imageInput: document.getElementById('imageInput'),
+        recordBtn: document.getElementById('recordAudioBtn'),
+        stopBtn: document.getElementById('stopGenerationBtn'),
+        filePreview: document.getElementById('filePreview'),
+        researchBtn: document.getElementById('researchBtn'),
+        imageGenBtn: document.getElementById('imageGenBtn'),
+        settingsToggle: document.getElementById('settingsToggle'),
+        extendedSettings: document.getElementById('extendedSettings'),
+        inputArea: document.getElementById('inputArea'),
+        toastContainer: document.getElementById('toastContainer'),
+    };
+
+    // ===== Проверка критических элементов =====
+    if (!DOM.messages || !DOM.input || !DOM.sendBtn) {
         console.error('Критические элементы DOM не найдены!');
         return;
     }
 
-    let isProcessing = false;
-    let pendingFile = null;          // { file, type, objectUrl, dataUrl }
-    let mediaRecorder = null;
-    let audioChunks = [];
-    let isRecording = false;
-    let currentStreamReader = null;
+    // ===== Состояние =====
+    const state = {
+        isProcessing: false,
+        isRecording: false,
+        mediaRecorder: null,
+        audioChunks: [],
+        pendingFile: null,          // { file, type, objectUrl, dataUrl }
+        currentReader: null,        // для отмены stream
+        abortController: null,      // для fetch
+    };
 
-    // ===== Сохранение/восстановление истории =====
+    // ===== Toast-уведомления =====
+    function showToast(message, type = 'info', duration = 4000) {
+        const toast = document.createElement('div');
+        toast.className = `toast toast-${type}`;
+        toast.innerHTML = `
+            <span>${message}</span>
+            <button class="toast-close" aria-label="Закрыть">&times;</button>
+        `;
+        DOM.toastContainer.appendChild(toast);
+        // Автоматическое закрытие
+        const timer = setTimeout(() => {
+            if (toast.parentNode) toast.remove();
+        }, duration);
+        // Закрытие по кнопке
+        toast.querySelector('.toast-close').addEventListener('click', () => {
+            clearTimeout(timer);
+            toast.remove();
+        });
+        // Закрытие по клику вне (опционально)
+        toast.addEventListener('click', (e) => {
+            if (e.target === toast) {
+                clearTimeout(timer);
+                toast.remove();
+            }
+        });
+    }
+
+    // ===== Работа с историей =====
     function loadHistory() {
         try {
-            const data = JSON.parse(localStorage.getItem('ai_chat_history') || '[]');
+            const data = JSON.parse(localStorage.getItem(CONFIG.HISTORY_KEY) || '[]');
             if (data.length) {
                 data.forEach(msg => {
-                    const isUser = msg.role === 'user';
-                    const content = msg.text || '';
-                    const imagePreview = msg.imagePreview || null;
-                    addMessage(content, isUser, imagePreview, false);
+                    addMessage(msg.text || '', msg.role === 'user', msg.imagePreview || null, false);
                 });
                 scrollToBottom();
             } else {
-                // Приветственное сообщение
-                addMessage(
-                    '👋 Привет! Я AI-ассистент. Задавайте вопросы, прикрепляйте изображения, используйте веб-поиск и режим рассуждений.',
-                    false, null, false
-                );
+                addMessage('👋 Привет! Я AI-ассистент. Задавайте вопросы, прикрепляйте изображения, используйте веб-поиск и режим рассуждений.', false);
             }
         } catch (e) {
-            console.warn('Failed to load history', e);
+            console.warn('Не удалось загрузить историю', e);
         }
     }
 
     function saveHistory() {
-        const messages = messagesContainer.querySelectorAll('.message:not(.status):not(.error)');
+        const messages = DOM.messages.querySelectorAll('.message:not(.status):not(.error)');
         const history = [];
         messages.forEach(msg => {
             const isUser = msg.classList.contains('user');
@@ -67,8 +119,8 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
         try {
-            localStorage.setItem('ai_chat_history', JSON.stringify(history));
-        } catch (e) {}
+            localStorage.setItem(CONFIG.HISTORY_KEY, JSON.stringify(history));
+        } catch (e) { /* ignore */ }
     }
 
     // ===== Добавление сообщения =====
@@ -91,16 +143,16 @@ document.addEventListener('DOMContentLoaded', () => {
             img.style.borderRadius = '8px';
             img.style.marginBottom = '6px';
             img.style.cursor = 'pointer';
-            img.addEventListener('click', () => openImageModal(imagePreview));
+            img.addEventListener('click', () => window.open(imagePreview, '_blank'));
             contentDiv.appendChild(img);
         }
 
-        // Основной текстовый блок (всегда добавляем <p>)
+        // Основной текст
         const p = document.createElement('p');
         p.textContent = text || (isUser ? '📎 Вложение' : '');
         contentDiv.appendChild(p);
 
-        // Если это сообщение ассистента и есть текст, заменяем <p> на markdown-разметку
+        // Если ассистент и есть текст — рендерим Markdown
         if (!isUser && text) {
             const html = renderMarkdown(text);
             const wrapper = document.createElement('div');
@@ -119,11 +171,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
         div.appendChild(avatar);
         div.appendChild(contentDiv);
-        messagesContainer.appendChild(div);
+        DOM.messages.appendChild(div);
 
-        if (save) {
-            saveHistory();
-        }
+        if (save) saveHistory();
         scrollToBottom();
         return div;
     }
@@ -133,7 +183,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!text) return '';
         try {
             let html = marked.parse(text);
-            // Обработка блока рассуждений (если есть)
+            // Блок рассуждений
             const reasoningRegex = /💭\s*РАССУЖДЕНИЕ:\s*([\s\S]*?)\s*---/gi;
             if (reasoningRegex.test(html)) {
                 reasoningRegex.lastIndex = 0;
@@ -163,38 +213,36 @@ document.addEventListener('DOMContentLoaded', () => {
                     navigator.clipboard.writeText(code.textContent).then(() => {
                         btn.textContent = '✅ Скопировано';
                         setTimeout(() => btn.textContent = '📋 Копировать', 2000);
+                    }).catch(() => {
+                        showToast('Не удалось скопировать', 'error');
                     });
                 }
             };
-            pre.style.position = 'relative';
-            pre.style.paddingTop = '32px';
             pre.appendChild(btn);
         });
-        // Добавляем просмотр изображений
+        // Клик по изображениям
         container.querySelectorAll('img').forEach(img => {
             if (img.closest('.message')) {
                 img.style.cursor = 'pointer';
-                img.addEventListener('click', () => openImageModal(img.src));
+                img.addEventListener('click', () => window.open(img.src, '_blank'));
             }
         });
     }
 
-    function openImageModal(src) {
-        window.open(src, '_blank');
-    }
-
-    // ===== Управление индикатором печати =====
+    // ===== Индикатор печати =====
     function showTyping(text = 'Ассистент печатает') {
         removeTyping();
         const div = document.createElement('div');
         div.className = 'message assistant typing-indicator';
         div.id = 'typingIndicator';
-        div.innerHTML = `<div class="avatar">🤖</div>
-                         <div class="content">
-                            <span>${text}</span>
-                            <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-                         </div>`;
-        messagesContainer.appendChild(div);
+        div.innerHTML = `
+            <div class="avatar">🤖</div>
+            <div class="content">
+                <span>${text}</span>
+                <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+            </div>
+        `;
+        DOM.messages.appendChild(div);
         scrollToBottom();
     }
 
@@ -204,24 +252,20 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function scrollToBottom() {
-        messagesContainer.scrollTop = messagesContainer.scrollHeight;
+        DOM.messages.scrollTop = DOM.messages.scrollHeight;
     }
 
     // ===== Сжатие изображений =====
-    function compressImage(dataUrl, maxWidth = 800, quality = 0.8) {
+    function compressImage(dataUrl, maxWidth = CONFIG.COMPRESS_IMAGE_MAX_WIDTH, quality = CONFIG.COMPRESS_IMAGE_QUALITY) {
         return new Promise((resolve, reject) => {
             const img = new Image();
             img.onload = () => {
                 const canvas = document.createElement('canvas');
                 let width = img.width, height = img.height;
                 if (width > maxWidth || height > maxWidth) {
-                    if (width > height) {
-                        height = height * (maxWidth / width);
-                        width = maxWidth;
-                    } else {
-                        width = width * (maxWidth / height);
-                        height = maxWidth;
-                    }
+                    const ratio = Math.min(maxWidth / width, maxWidth / height);
+                    width *= ratio;
+                    height *= ratio;
                 }
                 canvas.width = width;
                 canvas.height = height;
@@ -244,123 +288,130 @@ document.addEventListener('DOMContentLoaded', () => {
                 try {
                     previewData = await compressImage(previewData);
                 } catch (err) {
-                    console.warn('Compression failed, using original', err);
+                    console.warn('Сжатие не удалось, используется оригинал', err);
                 }
                 objectUrl = previewData; // dataURL
             } else {
                 objectUrl = URL.createObjectURL(file);
             }
-            pendingFile = { file, type, objectUrl, dataUrl: previewData };
-            filePreview.style.display = 'flex';
-            filePreview.innerHTML = `
+            state.pendingFile = { file, type, objectUrl, dataUrl: previewData };
+            DOM.filePreview.style.display = 'flex';
+            DOM.filePreview.innerHTML = `
                 ${type.startsWith('image/') ? `<img src="${previewData}" alt="preview">` : '🎵'}
                 <span style="flex:1;font-size:13px;">${file.name} (${(file.size/1024).toFixed(1)} KB)</span>
                 <span class="remove-file" id="removeFileBtn">✕</span>
             `;
             document.getElementById('removeFileBtn').addEventListener('click', clearFilePreview);
+            updateSendButton();
         };
         reader.readAsDataURL(file);
     }
 
     function clearFilePreview() {
-        if (pendingFile && pendingFile.objectUrl && pendingFile.objectUrl.startsWith('blob:')) {
-            URL.revokeObjectURL(pendingFile.objectUrl);
+        if (state.pendingFile && state.pendingFile.objectUrl && state.pendingFile.objectUrl.startsWith('blob:')) {
+            URL.revokeObjectURL(state.pendingFile.objectUrl);
         }
-        pendingFile = null;
-        filePreview.style.display = 'none';
-        filePreview.innerHTML = '';
+        state.pendingFile = null;
+        DOM.filePreview.style.display = 'none';
+        DOM.filePreview.innerHTML = '';
         updateSendButton();
     }
 
-    // ===== Запись аудио =====
+    // ===== Аудиозапись =====
     async function startRecording() {
-        if (isRecording) return;
+        if (state.isRecording) return;
         try {
             const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
-            audioChunks = [];
-            mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
-            mediaRecorder.onstop = async () => {
-                const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
-                if (audioBlob.size > 2 * 1024 * 1024) {
+            state.mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
+            state.audioChunks = [];
+            state.mediaRecorder.ondataavailable = e => state.audioChunks.push(e.data);
+            state.mediaRecorder.onstop = async () => {
+                const audioBlob = new Blob(state.audioChunks, { type: 'audio/webm' });
+                if (audioBlob.size > CONFIG.MAX_AUDIO_SIZE) {
                     showToast('Аудио слишком большое (макс 2 МБ)', 'error');
                     stream.getTracks().forEach(t => t.stop());
-                    isRecording = false;
+                    state.isRecording = false;
+                    document.getElementById('recordIndicator')?.remove();
                     return;
                 }
                 const file = new File([audioBlob], 'voice.webm', { type: 'audio/webm' });
                 showFilePreview(file, 'audio/webm');
                 stream.getTracks().forEach(t => t.stop());
-                isRecording = false;
+                state.isRecording = false;
                 document.getElementById('recordIndicator')?.remove();
                 updateSendButton();
             };
-            mediaRecorder.start();
-            isRecording = true;
+            state.mediaRecorder.start();
+            state.isRecording = true;
             const indicator = document.createElement('div');
             indicator.id = 'recordIndicator';
             indicator.textContent = '⏺ Запись... (нажмите для остановки)';
             indicator.style.cssText = 'position:fixed; bottom:80px; left:50%; transform:translateX(-50%); background:#c62828; color:#fff; padding:8px 16px; border-radius:60px; z-index:1000; cursor:pointer;';
-            indicator.onclick = () => { if (mediaRecorder?.state === 'recording') mediaRecorder.stop(); };
+            indicator.onclick = () => { if (state.mediaRecorder?.state === 'recording') state.mediaRecorder.stop(); };
             document.body.appendChild(indicator);
         } catch (err) {
             showToast('Нет доступа к микрофону', 'error');
         }
     }
 
-    // ===== Отправка сообщения =====
+    // ===== Отправка сообщения (основная) =====
     async function sendMessage() {
-        const text = messageInput.value.trim();
-        const hasFile = pendingFile !== null;
+        const text = DOM.input.value.trim();
+        const hasFile = state.pendingFile !== null;
         if (!text && !hasFile) {
             showToast('Введите сообщение или прикрепите файл', 'warning');
             return;
         }
-        if (isProcessing) return;
+        if (state.isProcessing) return;
 
-        // Показываем сообщение пользователя
+        // Сообщение пользователя
         let userImagePreview = null;
-        if (pendingFile && pendingFile.type.startsWith('image/')) {
-            userImagePreview = pendingFile.dataUrl || pendingFile.objectUrl;
+        if (state.pendingFile && state.pendingFile.type.startsWith('image/')) {
+            userImagePreview = state.pendingFile.dataUrl || state.pendingFile.objectUrl;
         }
         addMessage(text || '📎 Вложение', true, userImagePreview, true);
 
-        // Очищаем поле и превью
-        messageInput.value = '';
-        messageInput.style.height = 'auto';
-        const fileToSend = pendingFile;
+        // Очистка поля и превью
+        DOM.input.value = '';
+        DOM.input.style.height = 'auto';
+        const fileToSend = state.pendingFile;
         clearFilePreview();
 
-        isProcessing = true;
-        sendBtn.disabled = true;
+        state.isProcessing = true;
+        DOM.sendBtn.disabled = true;
+        DOM.stopBtn.style.display = 'flex';
         showTyping('Ассистент думает...');
 
-        const webSearch = webSearchCheck ? webSearchCheck.checked : false;
-        const reasoning = reasoningCheck ? reasoningCheck.checked : false;
-        const url = urlInput ? urlInput.value.trim() : undefined;
+        const webSearch = DOM.webSearch?.checked || false;
+        const reasoning = DOM.reasoning?.checked || false;
+        const url = DOM.urlInput?.value.trim() || undefined;
 
-        let imageBase64 = null;
-        let imageMime = null;
+        let imageBase64 = null, imageMime = null;
         if (fileToSend && fileToSend.type.startsWith('image/')) {
             imageBase64 = fileToSend.dataUrl.split(',')[1] || '';
             imageMime = fileToSend.type;
         }
 
+        // AbortController для отмены
+        const abortController = new AbortController();
+        state.abortController = abortController;
+
         try {
             const payload = {
                 message: text,
                 stream: true,
-                reasoning: reasoning,
+                reasoning,
                 web_search: webSearch,
                 url_to_fetch: url,
                 image_base64: imageBase64,
                 image_mime: imageMime,
             };
 
-            const response = await fetch('/ai/chat', {
+            const response = await fetch(CONFIG.API_CHAT, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
+                body: JSON.stringify(payload),
+                signal: abortController.signal,
             });
 
             if (!response.ok) {
@@ -369,7 +420,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             const reader = response.body.getReader();
-            currentStreamReader = reader;
+            state.currentReader = reader;
             const decoder = new TextDecoder('utf-8');
             let buffer = '';
             let assistantMessageDiv = null;
@@ -391,16 +442,15 @@ document.addEventListener('DOMContentLoaded', () => {
                                 const contentDiv = assistantMessageDiv.querySelector('.content');
                                 const p = contentDiv.querySelector('p');
                                 if (p) p.textContent = accumulatedText;
-                                // Обработка Markdown после завершения
                                 const markdownWrapper = document.createElement('div');
                                 markdownWrapper.className = 'markdown-body';
                                 markdownWrapper.innerHTML = renderMarkdown(accumulatedText);
                                 enhanceCodeBlocks(markdownWrapper);
                                 if (p) p.replaceWith(markdownWrapper);
                             }
-                            isProcessing = false;
-                            sendBtn.disabled = false;
-                            messageInput.focus();
+                            state.isProcessing = false;
+                            DOM.sendBtn.disabled = false;
+                            DOM.stopBtn.style.display = 'none';
                             saveHistory();
                             return;
                         }
@@ -430,45 +480,67 @@ document.addEventListener('DOMContentLoaded', () => {
                             } else if (data.error) {
                                 removeTyping();
                                 addMessage(`❌ Ошибка: ${data.error}`, false, null, true);
-                                isProcessing = false;
-                                sendBtn.disabled = false;
+                                state.isProcessing = false;
+                                DOM.sendBtn.disabled = false;
+                                DOM.stopBtn.style.display = 'none';
                                 return;
                             }
                         } catch (e) {
-                            console.warn('JSON parse error:', dataStr, e);
+                            console.warn('Ошибка парсинга JSON:', dataStr, e);
                         }
                     }
                 }
             }
         } catch (error) {
-            console.error('Error:', error);
-            removeTyping();
-            addMessage(`❌ Ошибка: ${error.message}`, false, null, true);
-        } finally {
-            if (currentStreamReader) {
-                try { currentStreamReader.releaseLock(); } catch (e) {}
-                currentStreamReader = null;
+            if (error.name === 'AbortError') {
+                showToast('Генерация остановлена', 'info');
+                // Добавляем сообщение об остановке
+                if (state.currentReader) {
+                    try { await state.currentReader.cancel(); } catch (e) {}
+                }
+                removeTyping();
+                addMessage('⏹️ Генерация прервана пользователем.', false, null, true);
+            } else {
+                console.error('Ошибка:', error);
+                removeTyping();
+                addMessage(`❌ Ошибка: ${error.message}`, false, null, true);
+                showToast(error.message, 'error');
             }
-            isProcessing = false;
-            sendBtn.disabled = false;
-            messageInput.focus();
+        } finally {
+            if (state.currentReader) {
+                try { state.currentReader.releaseLock(); } catch (e) {}
+                state.currentReader = null;
+            }
+            state.isProcessing = false;
+            DOM.sendBtn.disabled = false;
+            DOM.stopBtn.style.display = 'none';
+            state.abortController = null;
+            DOM.input.focus();
+        }
+    }
+
+    // ===== Остановка генерации =====
+    function stopGeneration() {
+        if (state.abortController) {
+            state.abortController.abort();
+            state.abortController = null;
         }
     }
 
     // ===== Исследовательский режим =====
     async function sendResearchQuery(query) {
-        if (isProcessing) return;
+        if (state.isProcessing) return;
         if (!query.trim()) {
             showToast('Введите вопрос для исследования', 'warning');
             return;
         }
-        isProcessing = true;
-        researchBtn.disabled = true;
+        state.isProcessing = true;
+        DOM.researchBtn.disabled = true;
         addMessage(query, true, null, true);
         showTyping('🔬 Формулирую гипотезы и проверяю факты...');
 
         try {
-            const response = await fetch('/ai/research', {
+            const response = await fetch(CONFIG.API_RESEARCH, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ goal: query })
@@ -494,30 +566,32 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch (err) {
             removeTyping();
             addMessage(`❌ Ошибка сети: ${err.message}`, false, null, true);
+            showToast(err.message, 'error');
         } finally {
-            isProcessing = false;
-            researchBtn.disabled = false;
+            state.isProcessing = false;
+            DOM.researchBtn.disabled = false;
         }
     }
 
     // ===== Генерация изображения =====
     async function generateImage() {
-        const prompt = messageInput.value.trim();
+        const prompt = DOM.input.value.trim();
         if (!prompt) {
             showToast('Введите описание для генерации', 'warning');
             return;
         }
-        if (isProcessing) return;
-        isProcessing = true;
-        imageGenBtn.disabled = true;
+        if (state.isProcessing) return;
+        state.isProcessing = true;
+        DOM.imageGenBtn.disabled = true;
 
         addMessage(prompt, true, null, true);
         showTyping('🎨 Генерирую изображение...');
 
         try {
+            // Улучшаем промпт
             let enhancedPrompt = prompt;
             try {
-                const enhanceRes = await fetch('/ai/enhance_prompt', {
+                const enhanceRes = await fetch(CONFIG.API_ENHANCE, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ prompt })
@@ -528,7 +602,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             } catch (e) {}
 
-            const genRes = await fetch('/ai/generate_image', {
+            const genRes = await fetch(CONFIG.API_IMAGE, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ prompt: enhancedPrompt })
@@ -540,98 +614,150 @@ document.addEventListener('DOMContentLoaded', () => {
                 addMessage(`🎨 *Сгенерировано по запросу:*\n> ${prompt}\n\n${imgMarkdown}`, false, null, true);
             } else {
                 addMessage(`❌ Ошибка генерации: ${data.error || 'Неизвестная ошибка'}`, false, null, true);
+                showToast(data.error || 'Ошибка генерации', 'error');
             }
         } catch (err) {
             removeTyping();
             addMessage(`❌ Ошибка сети: ${err.message}`, false, null, true);
+            showToast(err.message, 'error');
         } finally {
-            isProcessing = false;
-            imageGenBtn.disabled = false;
-            messageInput.value = '';
+            state.isProcessing = false;
+            DOM.imageGenBtn.disabled = false;
+            DOM.input.value = '';
         }
     }
 
-    // ===== Вспомогательные =====
-    function showToast(message, type = 'info') {
-        alert(message);
-    }
-
+    // ===== Обновление кнопки отправки =====
     function updateSendButton() {
-        const hasText = messageInput.value.trim() !== '';
-        const hasFile = pendingFile !== null;
-        sendBtn.style.display = (hasText || hasFile) ? 'flex' : 'none';
+        const hasText = DOM.input.value.trim() !== '';
+        const hasFile = state.pendingFile !== null;
+        DOM.sendBtn.style.display = (hasText || hasFile) ? 'flex' : 'none';
     }
 
-    // ===== Инициализация =====
-    messageInput.addEventListener('input', () => {
-        messageInput.style.height = 'auto';
-        messageInput.style.height = Math.min(messageInput.scrollHeight, 150) + 'px';
-        updateSendButton();
-    });
-
-    messageInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && !e.shiftKey) {
+    // ===== Drag-and-drop для файлов =====
+    function setupDragAndDrop() {
+        let dragCounter = 0;
+        DOM.inputArea.addEventListener('dragenter', (e) => {
             e.preventDefault();
-            sendMessage();
-        }
-    });
-
-    sendBtn.addEventListener('click', sendMessage);
-    attachImageBtn.addEventListener('click', () => imageInput.click());
-    imageInput.addEventListener('change', (e) => {
-        const file = e.target.files[0];
-        if (file && file.type.startsWith('image/')) {
-            if (file.size > 10 * 1024 * 1024) {
-                showToast('Изображение слишком большое (макс 10 МБ)', 'error');
-                return;
+            dragCounter++;
+            DOM.inputArea.classList.add('dragover');
+        });
+        DOM.inputArea.addEventListener('dragover', (e) => e.preventDefault());
+        DOM.inputArea.addEventListener('dragleave', (e) => {
+            e.preventDefault();
+            dragCounter--;
+            if (dragCounter === 0) {
+                DOM.inputArea.classList.remove('dragover');
             }
-            showFilePreview(file, file.type);
-            updateSendButton();
-        }
-        imageInput.value = '';
-    });
-
-    recordAudioBtn.addEventListener('click', startRecording);
-
-    researchBtn.addEventListener('click', () => {
-        const query = messageInput.value.trim();
-        sendResearchQuery(query);
-        messageInput.value = '';
-    });
-
-    imageGenBtn.addEventListener('click', generateImage);
-
-    // Переключение расширенных настроек (только если элементы существуют)
-    if (settingsToggle && extendedSettings) {
-        settingsToggle.addEventListener('click', () => {
-            extendedSettings.classList.toggle('open');
+        });
+        DOM.inputArea.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dragCounter = 0;
+            DOM.inputArea.classList.remove('dragover');
+            const files = e.dataTransfer.files;
+            if (files.length > 0) {
+                const file = files[0];
+                if (file.type.startsWith('image/')) {
+                    if (file.size > CONFIG.MAX_IMAGE_SIZE) {
+                        showToast('Изображение слишком большое (макс 10 МБ)', 'error');
+                        return;
+                    }
+                    showFilePreview(file, file.type);
+                } else {
+                    showToast('Поддерживаются только изображения', 'warning');
+                }
+            }
         });
     }
 
-    // Восстанавливаем историю
-    loadHistory();
+    // ===== Инициализация событий =====
+    function init() {
+        // Ввод текста
+        DOM.input.addEventListener('input', () => {
+            DOM.input.style.height = 'auto';
+            DOM.input.style.height = Math.min(DOM.input.scrollHeight, 150) + 'px';
+            updateSendButton();
+        });
 
-    // Периодическое сохранение
-    setInterval(saveHistory, 30000);
+        DOM.input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        });
 
-    // Адаптация для мобильных – скрываем клавиатуру при отправке
-    sendBtn.addEventListener('touchstart', () => {
-        if (!isProcessing) {
-            setTimeout(() => {
-                if (window.innerWidth < 768) {
-                    messageInput.blur();
+        DOM.sendBtn.addEventListener('click', sendMessage);
+        DOM.stopBtn.addEventListener('click', stopGeneration);
+
+        // Прикрепление изображения
+        DOM.attachBtn.addEventListener('click', () => DOM.imageInput.click());
+        DOM.imageInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (file && file.type.startsWith('image/')) {
+                if (file.size > CONFIG.MAX_IMAGE_SIZE) {
+                    showToast('Изображение слишком большое (макс 10 МБ)', 'error');
+                    return;
                 }
-            }, 100);
+                showFilePreview(file, file.type);
+                updateSendButton();
+            }
+            DOM.imageInput.value = '';
+        });
+
+        // Аудиозапись
+        DOM.recordBtn.addEventListener('click', startRecording);
+
+        // Исследование и генерация
+        DOM.researchBtn.addEventListener('click', () => {
+            const query = DOM.input.value.trim();
+            sendResearchQuery(query);
+            DOM.input.value = '';
+        });
+        DOM.imageGenBtn.addEventListener('click', generateImage);
+
+        // Переключение расширенных настроек (мобильные)
+        if (DOM.settingsToggle && DOM.extendedSettings) {
+            DOM.settingsToggle.addEventListener('click', () => {
+                DOM.extendedSettings.classList.toggle('open');
+            });
         }
-    });
 
-    // Прокрутка к полю ввода при фокусе
-    messageInput.addEventListener('focus', () => {
-        setTimeout(() => {
-            messageInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }, 300);
-    });
+        // Drag-and-drop
+        setupDragAndDrop();
 
-    // Обновляем кнопку отправки
-    updateSendButton();
-});
+        // Загрузка истории
+        loadHistory();
+
+        // Периодическое сохранение
+        setInterval(saveHistory, 30000);
+
+        // Адаптация для мобильных – скрываем клавиатуру при отправке
+        DOM.sendBtn.addEventListener('touchstart', () => {
+            if (!state.isProcessing) {
+                setTimeout(() => {
+                    if (window.innerWidth < 768) {
+                        DOM.input.blur();
+                    }
+                }, 100);
+            }
+        });
+
+        // Прокрутка к полю ввода при фокусе
+        DOM.input.addEventListener('focus', () => {
+            setTimeout(() => {
+                DOM.input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }, 300);
+        });
+
+        updateSendButton();
+        console.log('✅ AI Assistant инициализирован');
+    }
+
+    // Запуск при загрузке DOM
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+
+})();

@@ -5,24 +5,25 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no">
     <title>AI Assistant</title>
     <link rel="stylesheet" href="/static/style.css">
-    <!-- Подключение библиотек для Markdown и подсветки кода -->
+    <!-- Библиотеки для Markdown и подсветки кода -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/2.4.1/purify.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+    <!-- Тема подсветки (добавлено) -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
 </head>
 <body>
     <div class="app-container">
-        <!-- Шапка с управлением -->
+        <!-- Шапка -->
         <header class="chat-header">
             <h1>🧠 AI Assistant</h1>
             <div class="header-controls">
-                <!-- Основные кнопки (всегда видны) -->
                 <button id="researchBtn" class="ai-tool-btn" title="Исследовать (гипотезы + факты)">🔬</button>
                 <button id="imageGenBtn" class="ai-tool-btn" title="Сгенерировать изображение">🎨</button>
                 <!-- Кнопка переключения расширенных настроек (мобильные) -->
                 <button id="settingsToggle" class="ai-tool-btn" title="Настройки поиска">⚙️</button>
             </div>
-            <!-- Блок расширенных настроек (всегда виден на десктопе, скрыт на мобильных) -->
+            <!-- Блок расширенных настроек -->
             <div id="extendedSettings" class="extended-settings">
                 <label class="control-toggle">
                     <input type="checkbox" id="webSearchCheck">
@@ -45,11 +46,12 @@
             </div>
 
             <!-- Поле ввода (овальное, привязано к низу) -->
-            <div class="input-area">
+            <div class="input-area" id="inputArea">
                 <div class="input-wrapper">
                     <div class="input-actions-left">
                         <button id="attachImageBtn" class="btn-icon-oval" title="Прикрепить изображение">🖼️</button>
                         <button id="recordAudioBtn" class="btn-icon-oval" title="Записать голосовое">🎤</button>
+                        <button id="stopGenerationBtn" class="btn-icon-oval" title="Остановить генерацию" style="display:none;">⏹️</button>
                         <input type="file" id="imageInput" accept="image/*" style="display:none">
                     </div>
                     <textarea id="messageInput" rows="1" placeholder="Введите ваш вопрос…"></textarea>
@@ -57,13 +59,15 @@
                         <button id="sendBtn" class="btn-primary-oval">➤</button>
                     </div>
                 </div>
-                <!-- Превью файла (показывается при вложении) -->
+                <!-- Превью файла -->
                 <div id="filePreview" style="display:none;"></div>
             </div>
         </div>
     </div>
 
-    <!-- Подключаем основной скрипт -->
+    <!-- Контейнер для toast-уведомлений -->
+    <div id="toastContainer" class="toast-container"></div>
+
     <script src="/static/script.js" defer></script>
 </body>
 </html>

@@ -29,8 +29,9 @@ from pydantic import BaseModel, Field
 import aiohttp
 from ddgs import DDGS
 import sys
+# ДОБАВЛЕНО: импорт миксина и ReflectionLog
 from .emergence_extensions import EmergenceMixin
-
+from agent_core import ReflectionLog
 
 from config import (
     EASYDIFFUSION_ENABLED,
@@ -78,8 +79,7 @@ LM_STUDIO_TIMEOUT = 160
 LM_STUDIO_STREAM_TIMEOUT = 500
 MAX_IMAGE_SIZE_BASE64 = 5 * 1024 * 1024
 
-
-# Глобальное обучение (без изменений)
+# Глобальное обучение
 GLOBAL_KNOWLEDGE_DIR = Path("ai_memory_v3/_global")
 GLOBAL_KNOWLEDGE_DIR.mkdir(parents=True, exist_ok=True)
 GLOBAL_VOCAB_PATH       = GLOBAL_KNOWLEDGE_DIR / "vocab.pkl.gz"
@@ -93,16 +93,12 @@ MIN_GLOBAL_QUALITY      = 0.55
 GLOBAL_MERGE_INTERVAL   = 1800
 MAX_GLOBAL_EPISODES     = 5000
 
-
-
-
 # ==================================================================
 # 🧠 Подсознание (без изменений)
 # ==================================================================
 class Subconscious(nn.Module):
     def __init__(self, input_dim=EMBEDDING_DIM, latent_dim=LATENT_DIM, hidden=128):
         super().__init__()
-
         self.latent_dim = latent_dim
         self.input_dim = input_dim
         self.hidden = hidden
@@ -119,7 +115,6 @@ class Subconscious(nn.Module):
             "Инициатива: предложи пользователю новую тему.",
         ]
         self.vocab_size = len(self.prompt_vocab)
-
         self.encoder = nn.Sequential(
             nn.Linear(input_dim * 2 + latent_dim, hidden),
             nn.ReLU(),
@@ -225,7 +220,7 @@ class Subconscious(nn.Module):
             local_param.data = (1 - alpha) * local_param.data + alpha * global_param.data
 
 # ==================================================================
-# 🌍 Глобальная база (без изменений, но используется поиском)
+# 🌍 Глобальная база (без изменений)
 # ==================================================================
 @dataclass
 class GlobalEpisode:
@@ -486,44 +481,32 @@ class GlobalKnowledgeBase:
 
 # ==================================================================
 # 🌐 УЛУЧШЕННЫЙ ИНТЕЛЛЕКТУАЛЬНЫЙ ВЕБ-ПОИСК (v2.0)
-#    - Ключевая эвристика should_search (без LLM для простых случаев)
-#    - Мультиисточники: DDG + Wikipedia API
-#    - BeautifulSoup для парсинга HTML (fallback на regex)
-#    - Гибридная оценка релевантности (ключевые слова + эмбеддинги)
-#    - Перекрывающиеся чанки с уважением к предложениям
-#    - Rate limiting для DDG
-#    - Fallback на сниппеты при ошибке загрузки страниц
 # ==================================================================
-
-# Константы поиска (единый источник истины)
-MAX_SEARCH_ITERATIONS = 3           # максимум итераций поиска
-SEARCH_CACHE_TTL = 300              # TTL кэша в секундах
-PAGE_CONTENT_MAX_CHARS = 6000       # максимум символов со страницы
-MAX_PAGES_TO_FETCH = 5              # страниц за одну итерацию
-MIN_RELEVANCE_THRESHOLD = 0.28      # гибридный порог релевантности
-CHUNK_SIZE = 800                    # символов в одном чанке
-CHUNK_OVERLAP = 150                 # перекрытие чанков
-PARALLEL_FETCH_LIMIT = 4            # параллельных загрузок страниц (↑ с 3)
-DDG_MIN_INTERVAL = 1.2              # rate-limit DDG (секунды)
-DDG_MAX_RETRIES = 3                 # НОВОЕ: макс попыток при rate-limit
-SEARCH_CACHE_MAX_SIZE = 200         # НОВОЕ: макс элементов в кэше (↑ с 100)
-AUTO_SEARCH_ENABLED = True          # НОВОЕ: автодетект необходимости поиска
+MAX_SEARCH_ITERATIONS = 3
+SEARCH_CACHE_TTL = 300
+PAGE_CONTENT_MAX_CHARS = 6000
+MAX_PAGES_TO_FETCH = 5
+MIN_RELEVANCE_THRESHOLD = 0.28
+CHUNK_SIZE = 800
+CHUNK_OVERLAP = 150
+PARALLEL_FETCH_LIMIT = 4
+DDG_MIN_INTERVAL = 1.2
+DDG_MAX_RETRIES = 3
+SEARCH_CACHE_MAX_SIZE = 200
+AUTO_SEARCH_ENABLED = True
 
 _search_cache: Dict[str, Tuple[str, float]] = {}
 _sufficiency_cache: Dict[str, Tuple[bool, float]] = {}
 
-
 class RelevantChunk:
-    """Релевантный фрагмент текста из интернета."""
     __slots__ = ('text', 'source_url', 'title', 'score', 'engine')
-
     def __init__(self, text: str, source_url: str, title: str,
                  score: float, engine: str = "web"):
         self.text = text
         self.source_url = source_url
         self.title = title
         self.score = score
-        self.engine = engine          # "web" | "wikipedia" | "snippet"
+        self.engine = engine
 
     def to_dict(self) -> Dict:
         return {
@@ -534,19 +517,7 @@ class RelevantChunk:
             'engine': self.engine,
         }
 
-
 class AdaptiveWebSearch:
-    """
-    Улучшенный автономный поиск:
-    • Быстрая эвристика should_search (без LLM для очевидных случаев)
-    • Мультиисточники: DuckDuckGo + Wikipedia API + сниппеты-фоллбэк
-    • BeautifulSoup (с fallback на regex)
-    • Гибридная релевантность: keyword overlap + embedding similarity
-    • Перекрывающиеся чанки, уважающие границы предложений
-    • Rate limiting для DDG
-    """
-
-    # Ключевые слова-триггеры (без LLM-вызова)
     SEARCH_TRIGGER_WORDS = {
         'ru': {
             'сколько', 'когда', 'где', 'кто такой', 'что такое',
@@ -570,7 +541,6 @@ class AdaptiveWebSearch:
         },
     }
 
-    # Домены, которые не отдают полезный текст — используем только сниппет
     SKIP_DOMAINS = {
         'youtube.com', 'twitter.com', 'x.com', 'instagram.com',
         'facebook.com', 'tiktok.com', 'reddit.com', 'pinterest.com',
@@ -588,8 +558,6 @@ class AdaptiveWebSearch:
         )
         self._last_ddg_call = 0.0
         self._ddg_min_interval = DDG_MIN_INTERVAL
-
-        # BeautifulSoup (опционально)
         self._bs4_available = False
         try:
             from bs4 import BeautifulSoup as _BS
@@ -597,8 +565,6 @@ class AdaptiveWebSearch:
             self._BS = _BS
         except ImportError:
             logger.debug("beautifulsoup4 не установлен — используется regex-парсинг")
-
-    # ──────────────────────── Сессия ────────────────────────
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self.session is None or self.session.closed:
@@ -613,23 +579,14 @@ class AdaptiveWebSearch:
         if self.session and not self.session.closed:
             await self.session.close()
 
-    # ──────────────────────── should_search ────────────────────────
-
     def should_search_fast(self, question: str, memory_context: str = "") -> bool:
-        """Быстрая эвристика без LLM-вызова."""
         q_lower = question.lower()
-
-        # 1. Прямые триггерные слова
         for lang_words in self.SEARCH_TRIGGER_WORDS.values():
             for word in lang_words:
                 if word in q_lower:
                     return True
-
-        # 2. Год в вопросе → нужны актуальные данные
         if re.search(r'\b(20[2-3]\d)\b', question):
             return True
-
-        # 3. Вопросительное слово + достаточная длина
         question_starters = {
             'кто', 'что', 'где', 'когда', 'сколько', 'какой', 'какая',
             'какие', 'чей', 'which', 'who', 'what', 'where', 'when',
@@ -637,7 +594,6 @@ class AdaptiveWebSearch:
         }
         first_word = q_lower.split()[0] if q_lower.split() else ""
         if first_word in question_starters and len(question.split()) >= 4:
-            # Если в памяти есть ответ — возможно, поиск не нужен
             if memory_context and len(memory_context) > 200:
                 q_words = set(q_lower.split()) - {
                     'и', 'в', 'на', 'с', 'по', 'из', 'для', 'что', 'как', 'это'
@@ -646,15 +602,11 @@ class AdaptiveWebSearch:
                 if len(q_words & m_words) >= 3:
                     return False
             return True
-
         return False
 
     async def should_search(self, question: str, memory_context: str = "") -> bool:
-        """Решение о поиске: сначала быстрая эвристика, потом LLM для сложных случаев."""
         if self.should_search_fast(question, memory_context):
             return True
-
-        # Для длинных неочевидных запросов — спрашиваем LLM
         if len(question.split()) >= 8:
             prompt = (
                 "Нужна ли актуальная информация из интернета для ответа? "
@@ -670,19 +622,14 @@ class AdaptiveWebSearch:
                 return "да" in response.lower().strip()[:10]
             except Exception:
                 return False
-
         return False
-
-    # ──────────────────────── Генерация запроса ────────────────────────
 
     async def generate_search_query(
         self,
         original_question: str,
         previous_attempts: Optional[List[str]] = None,
     ) -> str:
-        """Сгенерировать оптимальный поисковый запрос."""
         words = original_question.split()
-        # Короткий запрос — очищаем и используем как есть
         if len(words) <= 6 and not previous_attempts:
             stop = {
                 'ли', 'же', 'ну', 'а', 'и', 'в', 'на', 'с', 'по', 'из',
@@ -715,12 +662,9 @@ class AdaptiveWebSearch:
             query = " ".join(query.split()[:8])
         return query or original_question
 
-    # ──────────────────────── DuckDuckGo ────────────────────────
-
     async def _ddg_search(
         self, query: str, max_results: int = 10
     ) -> List[Dict]:
-        """Поиск через DDGS с rate limiting и автоматическим retry."""
         last_exc: Optional[Exception] = None
         for attempt in range(DDG_MAX_RETRIES):
             try:
@@ -751,18 +695,16 @@ class AdaptiveWebSearch:
     async def _ddg_search_once(
         self, query: str, max_results: int = 10
     ) -> List[Dict]:
-        """Единичный запрос к DDGS (без retry)."""
         now = time.time()
         elapsed = now - self._last_ddg_call
         if elapsed < self._ddg_min_interval:
             await asyncio.sleep(self._ddg_min_interval - elapsed)
         self._last_ddg_call = time.time()
 
-        # Детектируем язык для region
         lang_hint = "ru-ru"
         latin_ratio = sum(1 for c in query if c.isascii() and c.isalpha()) / max(1, len(query))
         if latin_ratio > 0.6:
-            lang_hint = "wt-wt"  # глобальный
+            lang_hint = "wt-wt"
 
         def sync_search():
             with DDGS() as ddgs:
@@ -788,12 +730,9 @@ class AdaptiveWebSearch:
             })
         return results
 
-    # ──────────────────────── Wikipedia API ────────────────────────
-
     async def _wikipedia_search_lang(
         self, query: str, lang: str
     ) -> List[Dict]:
-        """Поиск в одной языковой версии Wikipedia."""
         results = []
         try:
             session = await self._get_session()
@@ -860,8 +799,6 @@ class AdaptiveWebSearch:
     async def _wikipedia_search(
         self, query: str, lang: str = "ru"
     ) -> List[Dict]:
-        """Параллельный поиск в ru + en Wikipedia одновременно."""
-        # Определяем язык запроса
         latin_ratio = sum(1 for c in query if c.isascii() and c.isalpha()) / max(1, len(query))
         if latin_ratio > 0.7:
             langs = ["en", "ru"]
@@ -882,12 +819,9 @@ class AdaptiveWebSearch:
                         merged.append(r)
         return merged
 
-    # ──────────────────────── Загрузка и парсинг страниц ────────────────────────
-
     async def _fetch_page_text(
         self, url: str, timeout: int = 12
     ) -> Tuple[str, str]:
-        """Загрузить и очистить HTML до текста (BeautifulSoup → regex fallback)."""
         if not url.startswith(("http://", "https://")):
             return "", "Invalid URL"
 
@@ -922,20 +856,15 @@ class AdaptiveWebSearch:
             return "", str(e)[:200]
 
     def _parse_with_bs4(self, html: str) -> str:
-        """Парсинг через BeautifulSoup с определением основного контента по плотности текста."""
         try:
             soup = self._BS(html, "html.parser")
-
-            # Удаляем нежелательные теги целиком
             for tag in soup.find_all([
                 "script", "style", "nav", "footer", "header",
                 "aside", "iframe", "noscript", "form", "svg",
                 "button", "input", "select", "textarea",
-                "figure figcaption",  # keep figcaption separately below
+                "figure figcaption",
             ]):
                 tag.decompose()
-
-            # Удаляем меню/рекламные блоки по class/id
             for tag in soup.find_all(True, attrs={
                 "class": re.compile(
                     r"(menu|nav|sidebar|widget|banner|ad|cookie|popup|"
@@ -944,7 +873,6 @@ class AdaptiveWebSearch:
             }):
                 tag.decompose()
 
-            # Приоритетный поиск основного контента
             main_content = None
             selectors = [
                 "article",
@@ -964,7 +892,6 @@ class AdaptiveWebSearch:
             else:
                 main_content = None
 
-            # Если не нашли по selectors — ищем div с наибольшей плотностью текста
             if not main_content:
                 best_div = None
                 best_score = 0
@@ -986,7 +913,6 @@ class AdaptiveWebSearch:
 
     @staticmethod
     def _parse_with_regex(html: str) -> str:
-        """Fallback: парсинг HTML через regex."""
         html = re.sub(
             r"<script[^>]*>.*?</script>",
             "",
@@ -1016,22 +942,15 @@ class AdaptiveWebSearch:
         text = re.sub(r"\s+", " ", text).strip()
         return text
 
-    # ──────────────────────── Улучшенный чанкинг ────────────────────────
-
     @staticmethod
     def _chunk_text(
         text: str,
         chunk_size: int = CHUNK_SIZE,
         overlap: int = CHUNK_OVERLAP,
     ) -> List[str]:
-        """Разбивка текста на перекрывающиеся чанки с уважением к предложениям."""
         if not text or len(text) < 100:
             return []
-
-        # Разбиваем на абзацы
         paragraphs = re.split(r"\n\s*\n|\r\n\s*\r\n", text)
-
-        # Если абзацев мало — по предложениям
         if len(paragraphs) <= 2 and len(text) > chunk_size:
             sentences = re.split(r"(?<=[.!?。])\s+", text)
             paragraphs = []
@@ -1046,29 +965,23 @@ class AdaptiveWebSearch:
             if current:
                 paragraphs.append(current.strip())
 
-        # Собираем чанки
         chunks: List[str] = []
         current_chunk = ""
-
         for para in paragraphs:
             para = para.strip()
             if not para or len(para) < 30:
                 continue
-
             if len(current_chunk) + len(para) + 1 <= chunk_size:
                 current_chunk += ("\n" if current_chunk else "") + para
             else:
                 if current_chunk:
                     chunks.append(current_chunk.strip())
-                    # Перекрытие: берём конец предыдущего чанка
                     if overlap > 0 and len(current_chunk) > overlap:
                         current_chunk = current_chunk[-overlap:] + " " + para
                     else:
                         current_chunk = para
                 else:
                     current_chunk = para
-
-                # Если один абзац слишком длинный
                 if len(current_chunk) > chunk_size * 1.5:
                     words = current_chunk.split()
                     sub = ""
@@ -1083,10 +996,7 @@ class AdaptiveWebSearch:
 
         if current_chunk:
             chunks.append(current_chunk.strip())
-
         return [c for c in chunks if len(c) >= 50]
-
-    # ──────────────────────── Гибридная оценка релевантности ────────────────────────
 
     @staticmethod
     def _compute_relevance(
@@ -1095,15 +1005,12 @@ class AdaptiveWebSearch:
         question_emb: np.ndarray,
         chunk_emb: np.ndarray,
     ) -> float:
-        """Гибридная оценка: keyword overlap (0.5) + embedding similarity (0.5)."""
-        # 1. Embedding similarity
         emb_sim = 0.0
         q_norm = np.linalg.norm(question_emb)
         c_norm = np.linalg.norm(chunk_emb)
         if q_norm > 1e-8 and c_norm > 1e-8:
             emb_sim = float(np.dot(question_emb, chunk_emb) / (q_norm * c_norm))
 
-        # 2. Keyword overlap (BM25-inspired)
         stop = {
             "и", "в", "на", "с", "по", "из", "для", "что", "как", "это",
             "но", "или", "не", "то", "все", "так", "бы", "ли", "же",
@@ -1120,13 +1027,10 @@ class AdaptiveWebSearch:
 
         return 0.5 * emb_sim + 0.5 * keyword_score
 
-    # ──────────────────────── Извлечение релевантных чанков ────────────────────────
-
     async def _extract_relevant_chunks(
         self, text: str, question: str, url: str, title: str,
         engine: str = "web",
     ) -> List[RelevantChunk]:
-        """Разбить текст на чанки, оценить релевантность, вернуть лучшие."""
         if not text or len(text) < 100:
             return []
 
@@ -1146,7 +1050,6 @@ class AdaptiveWebSearch:
 
         scored.sort(reverse=True, key=lambda x: x[0])
 
-        # Топ-N, с дедупликацией по Jaccard
         selected: List[RelevantChunk] = []
         for sim, chunk in scored[:8]:
             if len(selected) >= 4:
@@ -1168,19 +1071,14 @@ class AdaptiveWebSearch:
                 )
         return selected
 
-    # ──────────────────────── Параллельная загрузка страниц ────────────────────────
-
     async def _fetch_and_filter_pages(
         self, search_results: List[Dict], question: str
     ) -> List[RelevantChunk]:
-        """Загрузить страницы параллельно, извлечь релевантные фрагменты.
-        Сниппеты DDG — fallback при ошибке загрузки."""
         if not search_results:
             return []
 
         all_chunks: List[RelevantChunk] = []
 
-        # Разделяем: полная загрузка vs только сниппет
         fetch_list = []
         snippet_only = []
 
@@ -1198,7 +1096,6 @@ class AdaptiveWebSearch:
             async with semaphore:
                 text, err = await self._fetch_page_text(r_item["url"])
                 if err or len(text) < 200:
-                    # Fallback: используем сниппет
                     snippet = r_item.get("snippet", "")
                     if snippet and len(snippet) > 50:
                         q_emb = self.assistant.vocab.encode(question)
@@ -1228,7 +1125,6 @@ class AdaptiveWebSearch:
             if isinstance(res, list):
                 all_chunks.extend(res)
 
-        # Сниппеты для пропущенных доменов
         q_emb = self.assistant.vocab.encode(question)
         for r in snippet_only:
             snippet = r.get("snippet", "")
@@ -1250,12 +1146,9 @@ class AdaptiveWebSearch:
         all_chunks.sort(key=lambda x: x.score, reverse=True)
         return all_chunks[:12]
 
-    # ──────────────────────── Оценка достаточности ────────────────────────
-
     async def is_information_sufficient(
         self, question: str, collected_chunks: List[RelevantChunk]
     ) -> Tuple[bool, Optional[str]]:
-        """Многоуровневая оценка достаточности информации (эвристика → LLM)."""
         if not collected_chunks:
             return False, None
 
@@ -1264,23 +1157,18 @@ class AdaptiveWebSearch:
         wiki_present = any(c.engine == "wikipedia" for c in collected_chunks)
         sources_count = len({c.source_url for c in collected_chunks})
 
-        # Уровень 1: быстрые эвристики (без LLM)
-        # Достаточно если: много высокорелевантных чанков из разных источников
         if high_score >= 3 and total_text > 2500 and sources_count >= 2:
             logger.debug("Sufficiency: fast pass (high_score+sources)")
             return True, None
 
-        # Wiki + хороший DDG chunk = достаточно для большинства фактических вопросов
         if wiki_present and high_score >= 1 and total_text > 1500:
             logger.debug("Sufficiency: fast pass (wiki+ddg)")
             return True, None
 
-        # Маленький вопрос (≤5 слов) — одного хорошего источника достаточно
         if len(question.split()) <= 5 and high_score >= 1 and total_text > 500:
             logger.debug("Sufficiency: fast pass (short question)")
             return True, None
 
-        # Уровень 2: кэш LLM-оценки
         cache_key = hashlib.md5(
             (question + str(len(collected_chunks)) + str(total_text)).encode()
         ).hexdigest()
@@ -1289,7 +1177,6 @@ class AdaptiveWebSearch:
             if time.time() - ts < 120:
                 return cached_result, None
 
-        # Уровень 3: LLM-оценка (только если эвристики не справились)
         chunks_text = "\n\n---\n\n".join(
             f"[{c.engine.upper()}] {c.title[:60]}\n{c.text[:600]}"
             for c in collected_chunks[:5]
@@ -1307,7 +1194,6 @@ class AdaptiveWebSearch:
                 [{"role": "user", "content": prompt}]
             )
         except Exception:
-            # Если LLM недоступен — считаем что достаточно если есть хоть что-то
             return total_text > 800, None
 
         response_upper = response.strip().upper()
@@ -1327,14 +1213,11 @@ class AdaptiveWebSearch:
         _sufficiency_cache[cache_key] = (total_text > 1000, time.time())
         return total_text > 1000, None
 
-    # ──────────────────────── Итеративный поиск (главный метод) ────────────────────────
-
     async def iterative_search(
         self,
         question: str,
         max_iterations: int = MAX_SEARCH_ITERATIONS,
     ) -> Tuple[str, List[RelevantChunk], Dict]:
-        """Главный метод: итеративный поиск с мультиисточниками."""
         start_time = time.time()
         all_chunks: List[RelevantChunk] = []
         meta: Dict[str, Any] = {
@@ -1346,7 +1229,6 @@ class AdaptiveWebSearch:
             "elapsed_s": 0,
         }
 
-        # Проверяем кэш
         cache_key = hashlib.md5(question.encode()).hexdigest()
         if (
             cache_key in _search_cache
@@ -1372,7 +1254,6 @@ class AdaptiveWebSearch:
             meta["iterations"] = iteration + 1
             logger.info(f"🔍 Итерация {iteration + 1}: '{current_query}'")
 
-            # ── Параллельный запуск DDG + Wikipedia ──
             ddg_task = asyncio.create_task(
                 self._ddg_search(current_query, max_results=10)
             )
@@ -1390,7 +1271,6 @@ class AdaptiveWebSearch:
             if wiki_results and "wikipedia" not in meta["sources_used"]:
                 meta["sources_used"].append("wikipedia")
 
-            # ── Обработка Wikipedia (текст уже есть) ──
             for wr in wiki_results:
                 full_text = wr.get("full_text", "")
                 if not full_text:
@@ -1413,7 +1293,6 @@ class AdaptiveWebSearch:
                             )
                         )
 
-            # ── Обработка DDG (загрузка страниц) ──
             if ddg_results:
                 new_chunks = await self._fetch_and_filter_pages(
                     ddg_results, question
@@ -1438,7 +1317,6 @@ class AdaptiveWebSearch:
                     continue
                 break
 
-            # ── Оценка достаточности ──
             sufficient, new_query = await self.is_information_sufficient(
                 question, all_chunks
             )
@@ -1456,7 +1334,6 @@ class AdaptiveWebSearch:
 
             await asyncio.sleep(0.3)
 
-        # ── Кэширование результата ──
         meta["elapsed_s"] = round(time.time() - start_time, 2)
         cache_data = {
             "chunks": [c.to_dict() for c in all_chunks],
@@ -1467,7 +1344,6 @@ class AdaptiveWebSearch:
             time.time(),
         )
 
-        # Очистка старого/лишнего кэша
         now = time.time()
         expired = [
             k
@@ -1486,10 +1362,7 @@ class AdaptiveWebSearch:
         context = self._format_search_context(all_chunks)
         return context, all_chunks, meta
 
-    # ──────────────────────── Форматирование контекста ────────────────────────
-
     def _format_search_context(self, chunks: List[RelevantChunk]) -> str:
-        """Форматирует собранные фрагменты для передачи в LLM."""
         if not chunks:
             return "⚠️ Поиск в интернете не дал релевантных результатов."
 
@@ -1512,12 +1385,9 @@ class AdaptiveWebSearch:
         parts.append("=== КОНЕЦ ДАННЫХ ===")
         return "\n".join(parts)
 
-    # ──────────────────────── Ручная загрузка URL ────────────────────────
-
     async def fetch_single_url(
         self, url: str, question: str
     ) -> Tuple[str, List[RelevantChunk]]:
-        """Загрузка одной страницы по URL (для url_to_fetch)."""
         text, err = await self._fetch_page_text(url, timeout=20)
         if err or not text:
             return f"Ошибка загрузки {url}: {err}", []
@@ -1527,11 +1397,8 @@ class AdaptiveWebSearch:
         context = self._format_search_context(chunks)
         return context, chunks
 
-    # ──────────────────────── Вспомогательные ────────────────────────
-
     @staticmethod
     def _extract_domain(url: str) -> str:
-        """Извлечь домен из URL."""
         try:
             from urllib.parse import urlparse
             return urlparse(url).netloc.replace("www.", "")
@@ -1539,7 +1406,7 @@ class AdaptiveWebSearch:
             return ""
 
 # ==================================================================
-# 🔤 Адаптивный словарь (без изменений)
+# 🔤 Адаптивный словарь
 # ==================================================================
 @dataclass
 class WordMeta:
@@ -1626,7 +1493,6 @@ class DynamicVocab:
 # ==================================================================
 @dataclass
 class Concept:
-    """Семантическая концепция в долгосрочной памяти."""
     name: str
     definition: str
     embedding: np.ndarray
@@ -1642,7 +1508,7 @@ class Episode:
     arousal: float = 0.0
     access_count: int = 0
     last_accessed: float = field(default_factory=time.time)
-    search_meta: Optional[Dict] = None   # новое поле: сохраняем информацию о поиске
+    search_meta: Optional[Dict] = None
 
     def decay(self):
         age_h = (time.time() - self.timestamp) / 3600
@@ -1755,7 +1621,7 @@ class CognitiveMemory:
 # ==================================================================
 # 🤖 Основной ассистент (с интеллектуальным поиском)
 # ==================================================================
-class SelfImprovingAssistant(EmergenceMixin):
+class SelfImprovingAssistant(EmergenceMixin):   # ИСПРАВЛЕНО: добавлено наследование от EmergenceMixin
     def __init__(self, user_id: str):
         self.user_id = user_id
         self.vocab = DynamicVocab()
@@ -1774,7 +1640,8 @@ class SelfImprovingAssistant(EmergenceMixin):
         self.successful_learnings = 0
         self.current_lr = LEARNING_RATE
         self._agent = None
-        self.web_searcher = AdaptiveWebSearch(self)   # новый интеллектуальный поиск
+        self.web_searcher = AdaptiveWebSearch(self)
+        # ИСПРАВЛЕНО: вызываем инициализацию эмерджентных компонентов
         self.init_emergence()
         self._quality_threshold = 0.4
 
@@ -1824,7 +1691,6 @@ class SelfImprovingAssistant(EmergenceMixin):
         return hashlib.md5(message.encode()).hexdigest()
 
     def get_subconscious_instruction(self, text: str, context: str = "") -> str:
-        """Получить инструкцию от подсознания (делегирует внутренние torch-операции)."""
         try:
             query_emb = torch.tensor(
                 self.vocab.encode(text), dtype=torch.float32
@@ -1903,14 +1769,12 @@ class SelfImprovingAssistant(EmergenceMixin):
         search_meta = None
         has_web = False
 
-        # ── Автоматическое определение необходимости поиска ──
         if AUTO_SEARCH_ENABLED and not web_search and not url_to_fetch and not image_base64:
             mem_preview = self.memory.get_context(message)
             if self.web_searcher.should_search_fast(message, mem_preview):
                 web_search = True
                 logger.info(f"🔎 Auto-search triggered: {message[:60]}")
 
-        # Приоритет: если передан url_to_fetch, загружаем его напрямую (совместимость)
         if url_to_fetch:
             web_ctx, chunks = await self.web_searcher.fetch_single_url(url_to_fetch, message)
             has_web = True
@@ -1921,23 +1785,19 @@ class SelfImprovingAssistant(EmergenceMixin):
             search_meta = meta
             logger.info(f"Принудительный поиск (по кнопке): {meta}")
 
-        # Проверка кэша (без учёта поиска)
         ck = self._cache_key(message, image_base64)
         store = self.image_cache if image_base64 else self.cache
         if ck in store and not has_web and not reasoning:
             cached, _ = store[ck]
             return cached, {'cached': True, 'response_time': time.time() - start}
 
-        # Получение контекста памяти
         mem_ctx = self.memory.get_context(message)
-        # Эмбеддинги для подсознания
         query_emb = torch.tensor(self.vocab.encode(message), dtype=torch.float32).unsqueeze(0)
         memory_emb = torch.tensor(self.vocab.encode(mem_ctx), dtype=torch.float32).unsqueeze(
             0) if mem_ctx else torch.zeros(1, EMBEDDING_DIM)
         latent, logits = self.subconscious.forward(query_emb, memory_emb)
         sub_instruction, chosen_indices = self.subconscious.generate_prompt_instruction(logits)
 
-        # Собираем контент для LLM
         content_parts = []
         txt = message.strip()
         if web_ctx:
@@ -1955,7 +1815,6 @@ class SelfImprovingAssistant(EmergenceMixin):
         if not response:
             response = "⚠️ Не удалось получить ответ от модели."
 
-        # Вычисляем награду и обучаем подсознание
         meta = {
             'complexity': min(1.0, len(message.split()) / 20),
             'web_search_used': has_web,
@@ -1967,7 +1826,6 @@ class SelfImprovingAssistant(EmergenceMixin):
         if self.total_interactions % REPLAY_FREQUENCY == 0:
             self.subconscious.experience_replay()
 
-        # Сохраняем в память, если качество высокое
         quality = max(0.0, (reward + 1) / 2)
         if quality > MIN_QUALITY_SCORE:
             self.memory.add_episode(f"Q: {message}\nA: {response}", importance=quality, search_meta=search_meta)
@@ -1977,7 +1835,6 @@ class SelfImprovingAssistant(EmergenceMixin):
                     oldest = min(store.items(), key=lambda x: x[1][1])[0]
                     del store[oldest]
 
-        # Вклад в глобальную базу знаний
         if quality >= MIN_GLOBAL_QUALITY and not has_web:
             try:
                 emb_contrib = self.vocab.encode(message + " " + response)
@@ -1997,26 +1854,20 @@ class SelfImprovingAssistant(EmergenceMixin):
             self.memory.consolidate()
             self._save()
 
-        # ====== ЭМЕРДЖЕНТНЫЙ БЛОК (ДОБАВЛЕН) ======
-        # Обновляем эмоции
-        reward = meta.get('reward', 0)
+        # ====== ЭМЕРДЖЕНТНЫЙ БЛОК ======
+        # ИСПРАВЛЕНО: добавили инициализацию reward и complexity на случай, если они не определены
+        reward = meta.get('reward', 0.0)
         complexity = meta.get('complexity', 0.5)
         self.emotions.update_from_reward(reward, complexity)
 
-        # Оцениваем неопределённость и запускаем исследование
         asyncio.create_task(self.curiosity.check_and_research(message, response, meta))
-
-        # Мета-обучение наблюдает качество
-
         self.meta_learner.observe_quality(quality)
 
-        # Если качество низкое – применяем рефлексию (с вероятностью 10%)
         if quality < 0.3 and random.random() < 0.1:
             reflection_entry = await self.reflect.reflect(self.total_interactions, self._call_llm)
             if reflection_entry:
                 await self.reflective_action.apply_reflection(reflection_entry)
 
-        # Публикуем ключевой факт в глобальную шину, если качество высокое
         if quality > 0.8 and len(response) > 100:
             key_fact = await self._extract_key_fact(response)
             if key_fact:
@@ -2041,7 +1892,6 @@ class SelfImprovingAssistant(EmergenceMixin):
         search_meta = None
         has_web = False
 
-        # ── Автоматическое определение необходимости поиска ──
         if AUTO_SEARCH_ENABLED and not web_search and not url_to_fetch and not image_base64:
             mem_preview = self.memory.get_context(message)
             if self.web_searcher.should_search_fast(message, mem_preview):
@@ -2058,7 +1908,6 @@ class SelfImprovingAssistant(EmergenceMixin):
             search_meta = meta
             logger.info(f"Принудительный поиск (стрим, по кнопке): {meta}")
 
-        # Получение контекста памяти
         mem_ctx = self.memory.get_context(message)
         query_emb = torch.tensor(self.vocab.encode(message), dtype=torch.float32).unsqueeze(0)
         memory_emb = torch.tensor(self.vocab.encode(mem_ctx), dtype=torch.float32).unsqueeze(
@@ -2131,7 +1980,6 @@ class SelfImprovingAssistant(EmergenceMixin):
             yield "data: [DONE]\n\n"
             return
 
-        # Обучение после получения ответа
         if full_response:
             meta = {
                 'complexity': min(1.0, len(message.split()) / 20),
@@ -2171,24 +2019,18 @@ class SelfImprovingAssistant(EmergenceMixin):
                 self.memory.consolidate()
                 self._save()
 
-        # ====== ЭМЕРДЖЕНТНЫЙ БЛОК (ДОБАВЛЕН) ======
-        # Обновляем эмоции
-        reward = meta.get('reward', 0)
-        complexity = meta.get('complexity', 0.5)
+        # ====== ЭМЕРДЖЕНТНЫЙ БЛОК ======
+        # ИСПРАВЛЕНО: инициализируем reward и complexity, если они не определены
+        reward = meta.get('reward', 0.0) if 'meta' in locals() else 0.0
+        complexity = meta.get('complexity', 0.5) if 'meta' in locals() else 0.5
         self.emotions.update_from_reward(reward, complexity)
 
-        # Оцениваем неопределённость и запускаем исследование
         asyncio.create_task(self.curiosity.check_and_research(message, full_response, meta))
-
-        # Мета-обучение наблюдает качество
-
         self.meta_learner.observe_quality(quality)
 
-        # Если качество низкое – применяем рефлексию (в фоне)
         if quality < 0.3 and random.random() < 0.1:
             asyncio.create_task(self._apply_reflection())
 
-        # Публикуем ключевой факт в глобальную шину
         if quality > 0.8 and len(full_response) > 100:
             key_fact = await self._extract_key_fact(full_response)
             if key_fact:
@@ -2198,7 +2040,7 @@ class SelfImprovingAssistant(EmergenceMixin):
         yield "data: [DONE]\n\n"
 
 # ==================================================================
-# 🌐 FastAPI роутер (все эндпоинты сохранены без изменений для фронта)
+# 🌐 FastAPI роутер (без изменений)
 # ==================================================================
 router = APIRouter(prefix='/ai', tags=['ai'])
 _assistants: Dict[str, SelfImprovingAssistant] = {}
@@ -2250,17 +2092,14 @@ async def chat_with_ai(body: AIRequest, address: str = "anonymous"):
 
 @router.post("/search")
 async def direct_search(body: dict, address: str = Depends(require_auth)):
-    """Оставлен для обратной совместимости — использует старый прямой поиск без автономности."""
     query = body.get("query", "").strip()
     url = body.get("url", "").strip()
     if url:
-        # Используем новый метод, но возвращаем в старом формате
         assistant = await get_assistant(address)
         content, chunks = await assistant.web_searcher.fetch_single_url(url, query or "URL content")
         return {"type": "url", "url": url, "content": content}
     if not query:
         return {"error": "query or url required"}
-    # Старый поиск через DDGS без итераций
     from ddgs import DDGS
     results = []
     try:
@@ -2276,11 +2115,9 @@ async def direct_search(body: dict, address: str = Depends(require_auth)):
 
 @router.post("/classify")
 async def classify_query_endpoint(body: dict, address: str = Depends(require_auth)):
-    """Упрощённая классификация для совместимости. Реальная логика теперь внутри should_search."""
     message = body.get("message", "").strip()
     if not message:
         return {"should_search": False, "query_type": "none"}
-    # Эвристика для быстрого ответа (не LLM)
     msg_low = message.lower()
     keywords = ['курс', 'доллар', 'евро', 'биткоин', 'новости', 'погода', 'сегодня', 'последние', 'найди', 'поищи']
     should = any(k in msg_low for k in keywords)
@@ -2399,9 +2236,6 @@ async def research_goal(body: AgentRequest, address: str = Depends(require_auth)
     result = await assistant.agent.run_goal(body.goal)
     return {"answer": result}
 
-# ==================================================================
-# Завершение работы
-# ==================================================================
 def _shutdown_all():
     try:
         gkb = GlobalKnowledgeBase.get_instance()
