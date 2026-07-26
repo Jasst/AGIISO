@@ -3,9 +3,15 @@
 """
 cli.py
 ======
-Общие аргументы командной строки для train.py и chat.py, чтобы оба
-скрипта строили модель и рантайм совершенно одинаково (иначе легко
-получить чекпоинт, несовместимый между обучением и чатом).
+v2: применены правки по итогам ревью:
+  - ПРАВКА #6: --n_nodes (количество узлов) и --pop_dim (ширина
+    пространства центров) — теперь РАЗНЫЕ параметры, а не один на двоих.
+  - ПРАВКА #2/#3: --tokenizer_name и --sentence_model вынесены в CLI,
+    дефолты заменены на русскоязычные/мультиязычные модели.
+  - ПРАВКА #5: увеличены дефолты hidden_dim / num_decoder_layers /
+    max_ans_len / train_steps_per_turn.
+  - Новый --memory_len — число "слотов" памяти между population-слоем
+    и декодером (см. model.py, ПРАВКА #1).
 """
 
 import argparse
@@ -19,19 +25,36 @@ def build_parser(description: str) -> argparse.ArgumentParser:
     parser.add_argument('--save_dir', type=str, default='./checkpoints/dialog_learner',
                          help='Папка для чекпоинта, replay buffer и конфига (общая для train.py и chat.py).')
 
-    # архитектура (используется только при первом запуске — при наличии чекпоинта
-    # реальные pop_dim/n_nodes берутся из него, см. runtime.py)
-    parser.add_argument('--n_nodes', type=int, default=128)
-    parser.add_argument('--hidden_dim', type=int, default=256)
-    parser.add_argument('--num_decoder_layers', type=int, default=4)
+    # --------------------------------------------------------
+    # Токенизатор ответа и энкодер вопроса.
+    # ВАЖНО: реально используются только при ПЕРВОМ запуске (когда ещё
+    # нет config.json) — при возобновлении runtime.py читает эти имена
+    # из уже сохранённого config.json, чтобы не сломать совместимость
+    # словаря/эмбеддингов с уже обученными весами.
+    # --------------------------------------------------------
+    parser.add_argument('--tokenizer_name', type=str, default='ai-forever/rugpt3small_based_on_gpt2',
+                         help='HF-токенизатор для ответа. Дефолт — русскоязычный (byte-level BPE от '
+                              'GPT-2 режет кириллицу очень мелко, см. README).')
+    parser.add_argument('--sentence_model', type=str, default='paraphrase-multilingual-MiniLM-L12-v2',
+                         help='sentence-transformers энкодер вопроса. Дефолт — мультиязычный '
+                              '(all-MiniLM-L6-v2 обучен преимущественно на английском).')
+
+    # архитектура (используется только при первом запуске — см. выше)
+    parser.add_argument('--n_nodes', type=int, default=128, help='Начальное число узлов population-слоя')
+    parser.add_argument('--pop_dim', type=int, default=128,
+                         help='Ширина пространства центров (независимо от числа узлов)')
+    parser.add_argument('--hidden_dim', type=int, default=512)
+    parser.add_argument('--num_decoder_layers', type=int, default=6)
     parser.add_argument('--num_heads', type=int, default=8)
-    parser.add_argument('--max_ans_len', type=int, default=40)
+    parser.add_argument('--max_ans_len', type=int, default=96)
+    parser.add_argument('--memory_len', type=int, default=4,
+                         help='Число "слотов" памяти между population-слоем и декодером')
 
     # обучение
     parser.add_argument('--lr', type=float, default=1e-4)
     parser.add_argument('--batch_size', type=int, default=4)
     parser.add_argument('--replay_size', type=int, default=500)
-    parser.add_argument('--train_steps_per_turn', type=int, default=1)
+    parser.add_argument('--train_steps_per_turn', type=int, default=3)
     parser.add_argument('--save_every', type=int, default=10, help='Сохранять чекпоинт каждые N шагов')
 
     # разогрев

@@ -4,21 +4,26 @@
 runtime.py
 ==========
 
-DialogLearner — обёртка вокруг PopulationLM, которая инкапсулирует всё,
-что раньше было размазано по глобальным переменным в dialog_learner.py /
-PopulationLMA.py:
+v2: применены правки по итогам ревью:
 
-  - токенизатор ответа (GPT-2 + спецтокены <START>/<END>/<PAD>)
-  - sentence-encoder вопроса (all-MiniLM-L6-v2)
-  - опциональный "учитель" (GGUF-модель через llama-cpp-python)
-  - сама модель PopulationLM + оптимизатор + AMP-скейлер
-  - replay buffer
-  - сохранение/загрузка чекпоинта (веса, оптимизатор, шаг, число узлов —
-    важно, т.к. динамическая сеть меняет свой размер во время обучения)
-  - add_pair() / train_step() / generate() / warmup()
+  - ПРАВКА #4 (pad_token_id): раньше `self.tokenizer.pad_token_id = 0`
+    принудительно перезаписывал id, назначенный add_special_tokens, и
+    ignore_index=0 в лоссе предполагал, что паддинг всегда токен 0.
+    Теперь pad_id берётся из токенизатора КАК ЕСТЬ и используется
+    везде одинаково (self.pad_id), без ручной подмены.
 
-И train.py, и chat.py используют один и тот же класс, чтобы не разъезжаться
-в двух копиях одной и той же логики (как это было в исходных файлах).
+  - ПРАВКА #6 (архитектура "плывёт" между запусками): раньше только
+    pop_dim/n_nodes подхватывались из чекпоинта, а hidden_dim,
+    num_decoder_layers, tokenizer_name и т.п. брались заново из CLI при
+    КАЖДОМ запуске — если поменять флаг между запусками, load_state_dict
+    падает на несовпадении размеров без внятной причины. Теперь при
+    первом запуске вся архитектура (+ имена tokenizer/sentence_model)
+    фиксируется в config.json, и при возобновлении читается ИМЕННО
+    оттуда — CLI-флаги архитектуры на возобновлении игнорируются
+    (с явным логом), а не тихо ломают чекпоинт.
+
+  - ПРАВКА #2/#3: конфигурируемые --tokenizer_name / --sentence_model
+    (дефолты — русскоязычный токенизатор и мультиязычный энкодер).
 """
 
 import os
@@ -68,6 +73,7 @@ class DialogLearner:
         self.config_path = os.path.join(args.save_dir, 'config.json')
 
         self._load_teacher()
+        self._load_saved_config_if_any()
         self._load_tokenizer_and_encoder()
         self._build_or_resume_model()
 
@@ -106,65 +112,119 @@ class DialogLearner:
             return None
 
     # --------------------------------------------------------
+    # Сохранённый конфиг (если это не первый запуск в этой --save_dir)
+    # --------------------------------------------------------
+    def _load_saved_config_if_any(self):
+        if os.path.exists(self.config_path):
+            with open(self.config_path, 'r', encoding='utf-8') as f:
+                self._saved_config = json.load(f)
+            logger.info("Найден config.json — архитектура, токенизатор и энкодер берутся из него, "
+                        "соответствующие CLI-флаги (если отличаются) игнорируются.")
+        else:
+            self._saved_config = None
+
+    # --------------------------------------------------------
     # Токенизатор ответа + энкодер вопроса
     # --------------------------------------------------------
     def _load_tokenizer_and_encoder(self):
         from transformers import AutoTokenizer
         from sentence_transformers import SentenceTransformer
 
-        self.tokenizer = AutoTokenizer.from_pretrained('gpt2')
-        self.tokenizer.add_special_tokens({'bos_token': '<START>', 'eos_token': '<END>', 'pad_token': '<PAD>'})
-        self.tokenizer.pad_token_id = 0
+        cfg = self._saved_config or {}
+        tokenizer_name = cfg.get('tokenizer_name', self.args.tokenizer_name)
+        sentence_model_name = cfg.get('sentence_model', self.args.sentence_model)
+        if self._saved_config is not None:
+            if tokenizer_name != self.args.tokenizer_name:
+                logger.info(f"  tokenizer_name: используется '{tokenizer_name}' из config.json "
+                             f"(а не '{self.args.tokenizer_name}' из CLI)")
+            if sentence_model_name != self.args.sentence_model:
+                logger.info(f"  sentence_model: используется '{sentence_model_name}' из config.json "
+                             f"(а не '{self.args.sentence_model}' из CLI)")
+
+        self.tokenizer_name = tokenizer_name
+        self.sentence_model_name = sentence_model_name
+
+        self.tokenizer = AutoTokenizer.from_pretrained(tokenizer_name)
+        # ПРАВКА #4: добавляем спецтокены, только если их действительно нет
+        # (некоторые токенизаторы уже имеют bos/eos), и НЕ подменяем id вручную —
+        # какой id назначит HF, такой и используем везде дальше через self.pad_id.
+        special_to_add = {}
+        if self.tokenizer.bos_token is None:
+            special_to_add['bos_token'] = '<START>'
+        if self.tokenizer.eos_token is None:
+            special_to_add['eos_token'] = '<END>'
+        if self.tokenizer.pad_token is None:
+            special_to_add['pad_token'] = '<PAD>'
+        if special_to_add:
+            self.tokenizer.add_special_tokens(special_to_add)
+
+        self.pad_id = self.tokenizer.pad_token_id
         self.vocab_size = len(self.tokenizer)
         self.start_id = self.tokenizer.bos_token_id
         self.end_id = self.tokenizer.eos_token_id
+        logger.info(f"Токенизатор: {tokenizer_name} (vocab_size={self.vocab_size}, "
+                    f"pad_id={self.pad_id}, start_id={self.start_id}, end_id={self.end_id})")
 
-        logger.info("Загрузка sentence-encoder (all-MiniLM-L6-v2)...")
-        self.sentence_encoder = SentenceTransformer('all-MiniLM-L6-v2')
-        self.embed_dim = 384
+        logger.info(f"Загрузка sentence-encoder ({sentence_model_name})...")
+        self.sentence_encoder = SentenceTransformer(sentence_model_name)
+        self.embed_dim = self.sentence_encoder.get_sentence_embedding_dimension()
 
     # --------------------------------------------------------
     # Модель / оптимизатор / чекпоинт
     #
-    # ВАЖНО: у динамической сети число узлов (и, соответственно, размер
-    # state_proj) меняется во время работы. Поэтому при возобновлении
-    # модель нужно СРАЗУ построить с тем числом узлов, которое было
-    # сохранено в чекпоинте — иначе load_state_dict упадёт на несовпадении
-    # размеров. pop_dim тоже фиксируется в чекпоинте, а не берётся заново
-    # из CLI, чтобы --n_nodes на следующем запуске не сломал архитектуру.
+    # config.json хранит "рецепт" архитектуры (создаётся один раз при
+    # первом запуске). model_last.pt хранит ТЕКУЩЕЕ динамическое
+    # состояние (pop_dim и фактическое число узлов после роста/прунинга),
+    # которое накладывается поверх рецепта из config.json.
     # --------------------------------------------------------
     def _build_or_resume_model(self):
         args = self.args
-        resume_ckpt = None
-        pop_dim = args.n_nodes
-        n_nodes_init = args.n_nodes
 
+        if self._saved_config is not None:
+            self.config = dict(self._saved_config)
+            # vocab_size пересчитываем от актуального токенизатора — если
+            # tokenizer_name зафиксирован конфигом, значения обычно совпадут;
+            # явно логируем, если вдруг разошлись (например, обновился репо).
+            if self.config.get('vocab_size') != self.vocab_size:
+                logger.warning(f"vocab_size в config.json ({self.config.get('vocab_size')}) не совпадает "
+                                f"с текущим токенизатором ({self.vocab_size}) — использую значение из "
+                                f"config.json, чтобы не сломать совместимость с сохранёнными весами.")
+        else:
+            self.config = {
+                'embed_dim': self.embed_dim,
+                'pop_dim': args.pop_dim,
+                'n_nodes_init': args.n_nodes,
+                'max_nodes': args.max_nodes,
+                'min_nodes': args.min_nodes,
+                'hidden_dim': args.hidden_dim,
+                'num_decoder_layers': args.num_decoder_layers,
+                'num_heads': args.num_heads,
+                'vocab_size': self.vocab_size,
+                'max_len': args.max_ans_len,
+                'novelty_threshold': args.novelty_threshold,
+                'memory_len': args.memory_len,
+                'tokenizer_name': self.tokenizer_name,
+                'sentence_model': self.sentence_model_name,
+            }
+            with open(self.config_path, 'w', encoding='utf-8') as f:
+                json.dump(self.config, f, indent=2, ensure_ascii=False)
+            self.tokenizer.save_pretrained(args.save_dir)
+            logger.info("config.json создан — архитектура зафиксирована для будущих запусков.")
+
+        # динамическое состояние (pop_dim/n_nodes) — из чекпоинта, если он есть
+        resume_ckpt = None
         if os.path.exists(self.ckpt_path):
             resume_ckpt = torch.load(self.ckpt_path, map_location=self.device, weights_only=False)
-            pop_dim = resume_ckpt.get('pop_dim', pop_dim)
-            n_nodes_init = resume_ckpt.get('n_nodes', n_nodes_init)
-            logger.info(f"Найден чекпоинт: pop_dim={pop_dim}, узлов в популяции={n_nodes_init}")
+            self.config['pop_dim'] = resume_ckpt.get('pop_dim', self.config['pop_dim'])
+            self.config['n_nodes_init'] = resume_ckpt.get('n_nodes', self.config['n_nodes_init'])
+            logger.info(f"Найден чекпоинт: pop_dim={self.config['pop_dim']}, "
+                        f"узлов в популяции={self.config['n_nodes_init']}")
         else:
-            logger.info("Чекпоинт не найден, начинаю с нуля")
+            logger.info("Чекпоинт весов не найден, начинаю с нуля")
 
-        self.config = {
-            'embed_dim': self.embed_dim,
-            'pop_dim': pop_dim,
-            'n_nodes_init': n_nodes_init,
-            'max_nodes': args.max_nodes,
-            'min_nodes': args.min_nodes,
-            'hidden_dim': args.hidden_dim,
-            'num_decoder_layers': args.num_decoder_layers,
-            'num_heads': args.num_heads,
-            'vocab_size': self.vocab_size,
-            'max_len': args.max_ans_len,
-            'novelty_threshold': args.novelty_threshold,
-        }
-        with open(self.config_path, 'w', encoding='utf-8') as f:
-            json.dump(self.config, f, indent=2, ensure_ascii=False)
-        self.tokenizer.save_pretrained(args.save_dir)
-
-        self.model = PopulationLM(**self.config, dropout=0.1).to(self.device)
+        model_kwargs = {k: v for k, v in self.config.items()
+                         if k not in ('tokenizer_name', 'sentence_model')}
+        self.model = PopulationLM(**model_kwargs, dropout=0.1).to(self.device)
         self.optimizer = self._rebuild_optimizer()
         self.scaler = GradScaler(device=self.device.type, enabled=(self.device.type == 'cuda'))
         self.replay = ReplayBuffer(capacity=args.replay_size)
@@ -224,10 +284,11 @@ class DialogLearner:
                             f"всего узлов: {self.model.population.n_nodes}")
             self.model.competitive_update(q_batch_dev, lr=args.competitive_lr)
 
+        # ПРАВКА #4: паддинг остаётся тем id, который реально назначен
+        # токенизатору (self.pad_id) — никакой подмены на 0.
         tokenized = self.tokenizer('<START> ' + answer_text + ' <END>', padding='max_length',
                                     max_length=args.max_ans_len, truncation=True, return_tensors='pt')
         ans_tokens = tokenized['input_ids'][0]
-        ans_tokens[ans_tokens == self.tokenizer.pad_token_id] = 0
         self.replay.add(q_emb_t, ans_tokens)
 
     def train_step(self) -> Optional[float]:
@@ -239,7 +300,8 @@ class DialogLearner:
         self.optimizer.zero_grad()
         with autocast(device_type=self.device.type, enabled=(self.device.type == 'cuda')):
             logits = self.model(q_batch, a_batch)
-            loss = nn.CrossEntropyLoss(ignore_index=0)(logits.reshape(-1, logits.size(-1)), a_batch.reshape(-1))
+            loss = nn.CrossEntropyLoss(ignore_index=self.pad_id)(
+                logits.reshape(-1, logits.size(-1)), a_batch.reshape(-1))
         self.scaler.scale(loss).backward()
         self.scaler.step(self.optimizer)
         self.scaler.update()
@@ -254,8 +316,7 @@ class DialogLearner:
         return loss.item()
 
     # --------------------------------------------------------
-    # Разогрев: учитель отвечает на пул затравочных вопросов,
-    # модель делает много градиентных шагов ДО живого общения.
+    # Разогрев
     # --------------------------------------------------------
     def warmup(self):
         args = self.args
