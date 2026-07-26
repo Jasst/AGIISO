@@ -4,3 +4,12 @@
 /routes/__pycache__
 /.idea
 /.idea
+*.xml
+/.idea
+/.idea
+*.xml
+/population_lm/checkpoints
+*.gguf
+/population_lm/__pycache__
+/.idea
+*.gguf
